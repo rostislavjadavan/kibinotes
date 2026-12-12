@@ -81,7 +81,8 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 
 | Method & Path | Request Body | Response / Notes |
 |---|---|---|
-| `POST /api/workspaces/:workspaceId/databases` | `{ documentId, title?, initialViewType? }` | `201` Creates inline database anchored to `documentId` with starter `Status`/`Tags` properties and initial view (`table`, `list`, or `board`); returns `{ database, properties, views, rows }` |
+| `GET /api/workspaces/:workspaceId/databases` | Optional `?documentId=...` | `200` `{ databases: [{ id, workspaceId, documentId, title, showTitle, rowCount, createdAt, updatedAt }] }` — active databases in workspace (optionally filtered to one host document) |
+| `POST /api/workspaces/:workspaceId/databases` | `{ documentId, title?, initialViewType?, showTitle?, embedInDocument? }` | `201` Creates inline database anchored to `documentId` with starter `Status`/`Tags` properties and initial view (`table`, `list`, or `board`). When `embedInDocument: true`, also appends `{ type: "database", props: { databaseId } }` to `documentId`. Returns `{ database, properties, views, rows }` |
 | `GET /api/workspaces/:workspaceId/databases/:databaseId` | — | `200` `{ database, properties, views, rows }` (`404` if missing or trashed) |
 | `PATCH /api/workspaces/:workspaceId/databases/:databaseId` | `{ title?, showTitle? }` | `200` Updates database title and/or header title visibility |
 | `DELETE /api/workspaces/:workspaceId/databases/:databaseId` | — | `204` Soft-deletes the database and moves all its active rows to Trash (removing them from FTS5) |
@@ -92,8 +93,9 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 | `POST /api/workspaces/:workspaceId/databases/:databaseId/views` | `{ name?, type, config? }` | `201` Creates a saved view (`table`, `list`, `board`) |
 | `PATCH /api/workspaces/:workspaceId/databases/:databaseId/views/:viewId` | `{ name?, type?, config? }` | `200` Updates view name, layout, or filters/sorts/visibility/grouping config |
 | `DELETE /api/workspaces/:workspaceId/databases/:databaseId/views/:viewId` | — | `204` Deletes a view (`400` if last remaining view) |
-| `POST /api/workspaces/:workspaceId/databases/:databaseId/rows` | `{ title?, icon?, properties? }` | `201` Creates a new database row document (`parent_id = host_document_id`, `database_id = databaseId`) |
+| `POST /api/workspaces/:workspaceId/databases/:databaseId/rows` | `{ title?, icon?, properties?, blocks?, contentJson?, contentText? }` | `201` Creates a new database row document (`parent_id = host_document_id`, `database_id = databaseId`) with optional property values and initial BlockNote blocks |
 | `PATCH /api/workspaces/:workspaceId/databases/:databaseId/rows/:rowId` | `{ title?, icon?, properties?, position? }` | `200` Updates row title/icon/properties and optionally reorders within the database transactionally |
+| `DELETE /api/workspaces/:workspaceId/databases/:databaseId/rows/:rowId` | — | `204` Soft-deletes a single row into Trash, removes it from FTS5, and re-indexes remaining rows |
 
 ---
 
@@ -103,7 +105,7 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 - **Auth:** `Authorization: Bearer kbn_...` required; key must have `allowMcp = true` (`401` if invalid, `403` if MCP not enabled).
 - **Protocol:** JSON-RPC 2.0 Streamable HTTP supporting protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05` (`initialize`, `notifications/initialized`, `ping`, `resources/list`, `resources/read`, `tools/list`, `tools/call`).
 - **Resources:**
-  - `kibinotes://schema/blocks` — Canonical JSON Schema and examples for kibinotes' BlockNote `Block[]` JSON format (including `pageLink` inline pills and custom blocks).
+  - `kibinotes://schema/blocks` — Canonical JSON Schema and examples for kibinotes' BlockNote `Block[]` JSON format (including `pageLink` inline pills, `callout`, `childPages`, `database`, and multi-column blocks).
 - **Tools (dynamically filtered by key `permission` and enforced per-workspace):**
-  - **Read tools (`read` & `write` keys):** `get_block_schema`, `list_workspaces`, `list_documents`, `search_documents`, `get_document` (returns parsed `blocks` JSON array with stable block `id`s), `list_trash`.
-  - **Write tools (`write` keys only):** `create_document`, `update_document`, `mutate_blocks` (`append` / `insert` / `update` / `delete` by `blockId`), `move_document`, `delete_document`, `restore_document`.
+  - **Read tools (`read` & `write` keys):** `get_block_schema`, `list_workspaces`, `list_documents`, `search_documents`, `get_document` (returns parsed `blocks` JSON array with stable block `id`s, `fullWidth`, plus `databaseId`, `properties`, and `databaseContext` on row pages), `list_trash`, `list_databases`, `get_database`.
+  - **Write tools (`write` keys only):** `create_document`, `update_document` (supports `title`, `icon`, `fullWidth`, `properties`, `blocks`), `mutate_blocks` (`append` / `insert` / `update` / `delete` by `blockId`), `move_document`, `delete_document`, `restore_document`, `create_database` (auto-embeds a `database` block in the host document unless `embedInDocument: false`), `update_database`, `delete_database`, `create_database_property`, `update_database_property`, `delete_database_property`, `create_database_view`, `update_database_view`, `delete_database_view`, `create_database_row` (supports `title`, `icon`, `properties`, `blocks`), `update_database_row`, `delete_database_row`.

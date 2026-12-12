@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 
+	"kibinotes/internal/blocks"
 	"kibinotes/internal/databases"
 
 	"github.com/labstack/echo/v4"
@@ -27,24 +29,51 @@ func mapDatabaseError(err error) error {
 	}
 }
 
+func (a *App) handleListDatabases(c echo.Context) error {
+	user := currentUser(c)
+	items, err := a.databases.List(c.Request().Context(), user.ID, c.Param("workspaceId"), c.QueryParam("documentId"))
+	if err != nil {
+		return mapDatabaseError(err)
+	}
+	return c.JSON(http.StatusOK, map[string]any{"databases": items})
+}
+
 func (a *App) handleCreateDatabase(c echo.Context) error {
 	var input struct {
 		DocumentID      string `json:"documentId"`
 		Title           string `json:"title"`
 		InitialViewType string `json:"initialViewType"`
+		ShowTitle       *bool  `json:"showTitle"`
+		EmbedInDocument bool   `json:"embedInDocument"`
 	}
 	if err := c.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
 
 	user := currentUser(c)
-	detail, err := a.databases.Create(c.Request().Context(), user.ID, c.Param("workspaceId"), databases.CreateInput{
+	wsID := c.Param("workspaceId")
+	detail, err := a.databases.Create(c.Request().Context(), user.ID, wsID, databases.CreateInput{
 		DocumentID:      input.DocumentID,
 		Title:           input.Title,
 		InitialViewType: input.InitialViewType,
+		ShowTitle:       input.ShowTitle,
 	})
 	if err != nil {
 		return mapDatabaseError(err)
+	}
+	if input.EmbedInDocument {
+		blockJSON, _ := json.Marshal(map[string]any{
+			"type": "database",
+			"props": map[string]any{
+				"databaseId": detail.Database.ID,
+			},
+		})
+		if _, err := a.documents.MutateBlocks(c.Request().Context(), user.ID, wsID, detail.Database.DocumentID, blocks.Mutation{
+			Action: "append",
+			Block:  blockJSON,
+		}); err != nil {
+			return mapDocumentError(err)
+		}
 	}
 	return c.JSON(http.StatusCreated, detail)
 }
@@ -207,19 +236,29 @@ func (a *App) handleDeleteDatabaseView(c echo.Context) error {
 
 func (a *App) handleCreateDatabaseRow(c echo.Context) error {
 	var input struct {
-		Title      string         `json:"title"`
-		Icon       string         `json:"icon"`
-		Properties map[string]any `json:"properties"`
+		Title       string          `json:"title"`
+		Icon        string          `json:"icon"`
+		Properties  map[string]any  `json:"properties"`
+		ContentJSON string          `json:"contentJson"`
+		Blocks      json.RawMessage `json:"blocks"`
+		ContentText *string         `json:"contentText"`
 	}
 	if err := c.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
 
+	contentJSON := input.ContentJSON
+	if trimmed := bytes.TrimSpace(input.Blocks); len(trimmed) > 0 && string(trimmed) != "null" {
+		contentJSON = string(trimmed)
+	}
+
 	user := currentUser(c)
 	row, err := a.databases.CreateRow(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("databaseId"), databases.CreateRowInput{
-		Title:      input.Title,
-		Icon:       input.Icon,
-		Properties: input.Properties,
+		Title:       input.Title,
+		Icon:        input.Icon,
+		Properties:  input.Properties,
+		ContentJSON: contentJSON,
+		ContentText: input.ContentText,
 	})
 	if err != nil {
 		return mapDatabaseError(err)
@@ -249,4 +288,12 @@ func (a *App) handleUpdateDatabaseRow(c echo.Context) error {
 		return mapDatabaseError(err)
 	}
 	return c.JSON(http.StatusOK, row)
+}
+
+func (a *App) handleDeleteDatabaseRow(c echo.Context) error {
+	user := currentUser(c)
+	if err := a.databases.DeleteRow(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("databaseId"), c.Param("rowId")); err != nil {
+		return mapDatabaseError(err)
+	}
+	return c.NoContent(http.StatusNoContent)
 }

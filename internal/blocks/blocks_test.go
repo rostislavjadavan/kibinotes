@@ -283,3 +283,25 @@ func TestNormalizeAndMutateChildPagesBlock(t *testing.T) {
 		t.Fatalf("expected updated backgroundColor in %s", updated)
 	}
 }
+
+func TestNormalizeDatabaseBlockAndSchema(t *testing.T) {
+	raw := `[{"id":"db-blk-1","type":"database","props":{"databaseId":"db-123"}}]`
+	normalized, plainText, err := Normalize([]byte(raw))
+	if err != nil {
+		t.Fatalf("Normalize database block: %v", err)
+	}
+	if plainText != "" {
+		t.Fatalf("expected empty plainText for database block, got %q", plainText)
+	}
+	if !strings.Contains(normalized, `"type":"database"`) || !strings.Contains(normalized, `"databaseId":"db-123"`) {
+		t.Fatalf("expected database block preserved in %s", normalized)
+	}
+
+	schemaBytes, err := json.Marshal(SchemaDocument())
+	if err != nil {
+		t.Fatalf("marshal schema: %v", err)
+	}
+	if !strings.Contains(string(schemaBytes), `"database"`) || !strings.Contains(string(schemaBytes), "databaseId") {
+		t.Fatalf("expected database block documented in SchemaDocument: %s", string(schemaBytes))
+	}
+}

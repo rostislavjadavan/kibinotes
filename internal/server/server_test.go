@@ -610,11 +610,12 @@ func TestDatabasesHTTPFlow(t *testing.T) {
 	wsID := signupResp.DefaultWorkspaceID
 	rootDocID := signupResp.DefaultDocumentID
 
-	// Create a database on the root doc.
+	// Create a database on the root doc with embedInDocument: true.
 	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/databases", map[string]any{
 		"documentId":      rootDocID,
 		"title":           "Tasks",
 		"initialViewType": "table",
+		"embedInDocument": true,
 	}, cookies)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create database: %d %s", rec.Code, rec.Body.String())
@@ -640,9 +641,18 @@ func TestDatabasesHTTPFlow(t *testing.T) {
 		t.Fatalf("unexpected database detail: %s", rec.Body.String())
 	}
 
-	// Add a row.
+	// Host document should now contain the embedded database block.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+rootDocID, nil, cookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), dbID) {
+		t.Fatalf("expected embedded database block in host doc, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Add a row with initial blocks.
 	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/databases/"+dbID+"/rows", map[string]any{
 		"title": "First task",
+		"blocks": []map[string]any{
+			{"type": "paragraph", "content": []map[string]any{{"type": "text", "text": "Task body details"}}},
+		},
 	}, cookies)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create row: %d %s", rec.Code, rec.Body.String())
@@ -652,10 +662,50 @@ func TestDatabasesHTTPFlow(t *testing.T) {
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &rowResp)
 
-	// Open the row as a full document -> includes databaseContext.
+	// List databases endpoint returns the database with rowCount: 1.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/databases?documentId="+rootDocID, nil, cookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), dbID) || !strings.Contains(rec.Body.String(), `"rowCount":1`) {
+		t.Fatalf("expected database in list with rowCount=1, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Open the row as a full document -> includes databaseContext and row blocks.
 	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+rowResp.ID, nil, cookies)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"databaseContext"`) {
-		t.Fatalf("expected databaseContext on row doc, got %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"databaseContext"`) || !strings.Contains(rec.Body.String(), "Task body details") {
+		t.Fatalf("expected databaseContext and body on row doc, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Delete row via database row endpoint -> 204.
+	rec = doJSON(t, h, http.MethodDelete, "/api/workspaces/"+wsID+"/databases/"+dbID+"/rows/"+rowResp.ID, nil, cookies)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting row, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Read-only Bearer API key can GET /databases but gets 403 on POST /databases.
+	rec = doJSON(t, h, http.MethodPost, "/api/keys", map[string]any{
+		"name":          "read-api",
+		"allowApi":      true,
+		"allowMcp":      false,
+		"permission":    "read",
+		"allWorkspaces": true,
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create api key: %d %s", rec.Code, rec.Body.String())
+	}
+	var roKey struct {
+		Secret string `json:"secret"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &roKey)
+
+	rec = doBearerJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/databases", roKey.Secret, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), dbID) {
+		t.Fatalf("expected 200 listing databases with read API key, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doBearerJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/databases", roKey.Secret, map[string]any{
+		"documentId": rootDocID,
+		"title":      "Blocked",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 creating database with read-only API key, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Toggle fullWidth on host page.

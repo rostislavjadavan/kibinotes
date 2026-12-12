@@ -65,7 +65,7 @@ func New(
 		documents:     docRepo,
 		databases:     dbRepo,
 		apiKeys:       apiKeysRepo,
-		mcp:           mcp.NewServer(apiKeysRepo, workspaceRepo, docRepo),
+		mcp:           mcp.NewServer(apiKeysRepo, workspaceRepo, docRepo, dbRepo),
 		cookieSecure:  opts.CookieSecure,
 		disableSignup: opts.DisableSignup,
 	}
@@ -131,6 +131,7 @@ func (a *App) registerAPI() {
 	ws.DELETE("/trash/:docId", a.handlePermanentDeleteDocument, a.requireWrite)
 	ws.DELETE("/trash", a.handleEmptyTrash, a.requireWrite)
 
+	ws.GET("/databases", a.handleListDatabases)
 	ws.POST("/databases", a.handleCreateDatabase, a.requireWrite)
 	ws.GET("/databases/:databaseId", a.handleGetDatabase)
 	ws.PATCH("/databases/:databaseId", a.handleUpdateDatabase, a.requireWrite)
@@ -144,6 +145,7 @@ func (a *App) registerAPI() {
 	ws.DELETE("/databases/:databaseId/views/:viewId", a.handleDeleteDatabaseView, a.requireWrite)
 	ws.POST("/databases/:databaseId/rows", a.handleCreateDatabaseRow, a.requireWrite)
 	ws.PATCH("/databases/:databaseId/rows/:rowId", a.handleUpdateDatabaseRow, a.requireWrite)
+	ws.DELETE("/databases/:databaseId/rows/:rowId", a.handleDeleteDatabaseRow, a.requireWrite)
 }
 
 func (a *App) requireAuth(next echo.HandlerFunc) echo.HandlerFunc {

@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"kibinotes/internal/blocks"
+
 	"github.com/google/uuid"
 )
 
@@ -48,6 +50,11 @@ type Database struct {
 	ShowTitle   bool   `json:"showTitle"`
 	CreatedAt   string `json:"createdAt"`
 	UpdatedAt   string `json:"updatedAt"`
+}
+
+type DatabaseSummary struct {
+	Database
+	RowCount int `json:"rowCount"`
 }
 
 type Property struct {
@@ -94,6 +101,7 @@ type CreateInput struct {
 	DocumentID      string
 	Title           string
 	InitialViewType string
+	ShowTitle       *bool
 }
 
 type UpdateInput struct {
@@ -126,9 +134,11 @@ type UpdateViewInput struct {
 }
 
 type CreateRowInput struct {
-	Title      string
-	Icon       string
-	Properties map[string]any
+	Title       string
+	Icon        string
+	Properties  map[string]any
+	ContentJSON string
+	ContentText *string
 }
 
 type UpdateRowInput struct {
@@ -226,11 +236,16 @@ func (r *Repository) Create(ctx context.Context, ownerID, workspaceID string, in
 		return Detail{}, err
 	}
 
+	showTitleInt := 1
+	if input.ShowTitle != nil && !*input.ShowTitle {
+		showTitleInt = 0
+	}
+
 	dbID := uuid.NewString()
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO databases (id, workspace_id, document_id, title) VALUES (?, ?, ?, ?)`,
-		dbID, workspaceID, docID, title,
+		`INSERT INTO databases (id, workspace_id, document_id, title, show_title) VALUES (?, ?, ?, ?, ?)`,
+		dbID, workspaceID, docID, title, showTitleInt,
 	); err != nil {
 		return Detail{}, fmt.Errorf("insert database: %w", err)
 	}
@@ -287,6 +302,60 @@ func (r *Repository) Create(ctx context.Context, ownerID, workspaceID string, in
 		return Detail{}, err
 	}
 	return detail, nil
+}
+
+func (r *Repository) List(ctx context.Context, ownerID, workspaceID, documentID string) ([]DatabaseSummary, error) {
+	if err := verifyWorkspaceOwner(ctx, r.db, ownerID, workspaceID); err != nil {
+		return nil, err
+	}
+
+	docFilter := strings.TrimSpace(documentID)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if docFilter != "" {
+		rows, err = r.db.QueryContext(
+			ctx,
+			`SELECT d.id, d.workspace_id, d.document_id, d.title, d.show_title, d.created_at, d.updated_at,
+			        (SELECT COUNT(*) FROM documents r WHERE r.workspace_id = d.workspace_id AND r.database_id = d.id AND r.deleted_at IS NULL)
+			 FROM databases d
+			 JOIN documents host ON host.id = d.document_id AND host.workspace_id = d.workspace_id
+			 WHERE d.workspace_id = ? AND d.document_id = ? AND d.deleted_at IS NULL AND host.deleted_at IS NULL
+			 ORDER BY d.created_at ASC, d.id ASC`,
+			workspaceID, docFilter,
+		)
+	} else {
+		rows, err = r.db.QueryContext(
+			ctx,
+			`SELECT d.id, d.workspace_id, d.document_id, d.title, d.show_title, d.created_at, d.updated_at,
+			        (SELECT COUNT(*) FROM documents r WHERE r.workspace_id = d.workspace_id AND r.database_id = d.id AND r.deleted_at IS NULL)
+			 FROM databases d
+			 JOIN documents host ON host.id = d.document_id AND host.workspace_id = d.workspace_id
+			 WHERE d.workspace_id = ? AND d.deleted_at IS NULL AND host.deleted_at IS NULL
+			 ORDER BY d.created_at ASC, d.id ASC`,
+			workspaceID,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list databases: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]DatabaseSummary, 0)
+	for rows.Next() {
+		var item DatabaseSummary
+		var showTitle int
+		if err := rows.Scan(
+			&item.ID, &item.WorkspaceID, &item.DocumentID, &item.Title,
+			&showTitle, &item.CreatedAt, &item.UpdatedAt, &item.RowCount,
+		); err != nil {
+			return nil, fmt.Errorf("scan database summary: %w", err)
+		}
+		item.ShowTitle = showTitle == 1
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func (r *Repository) Get(ctx context.Context, ownerID, workspaceID, databaseID string) (Detail, error) {
@@ -890,6 +959,20 @@ func (r *Repository) CreateRow(ctx context.Context, ownerID, workspaceID, databa
 		return Row{}, fmt.Errorf("%w: invalid properties", ErrInvalidInput)
 	}
 
+	contentJSON := "[]"
+	contentText := ""
+	if strings.TrimSpace(input.ContentJSON) != "" {
+		normalized, extracted, err := blocks.Normalize([]byte(input.ContentJSON))
+		if err != nil {
+			return Row{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		contentJSON = normalized
+		contentText = extracted
+	}
+	if input.ContentText != nil {
+		contentText = *input.ContentText
+	}
+
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Row{}, err
@@ -917,8 +1000,8 @@ func (r *Repository) CreateRow(ctx context.Context, ownerID, workspaceID, databa
 	if _, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO documents (id, workspace_id, parent_id, is_root, title, icon, database_id, properties_json, content_json, content_text, position)
-		 VALUES (?, ?, ?, 0, ?, ?, ?, ?, '[]', '', ?)`,
-		rowID, workspaceID, d.DocumentID, title, icon, databaseID, string(propsBytes), nextPos,
+		 VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+		rowID, workspaceID, d.DocumentID, title, icon, databaseID, string(propsBytes), contentJSON, contentText, nextPos,
 	); err != nil {
 		return Row{}, fmt.Errorf("insert database row: %w", err)
 	}
@@ -1040,6 +1123,60 @@ func (r *Repository) UpdateRow(ctx context.Context, ownerID, workspaceID, databa
 		return Row{}, err
 	}
 	return updated, nil
+}
+
+// DeleteRow soft-deletes a single row document inside a database into Trash and re-indexes remaining rows.
+func (r *Repository) DeleteRow(ctx context.Context, ownerID, workspaceID, databaseID, rowID string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := verifyWorkspaceOwner(ctx, tx, ownerID, workspaceID); err != nil {
+		return err
+	}
+	if _, err := verifyActiveDatabase(ctx, tx, workspaceID, databaseID); err != nil {
+		return err
+	}
+	if _, err := loadRow(ctx, tx, workspaceID, databaseID, rowID); err != nil {
+		return err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM documents_fts WHERE doc_id = ?`,
+		rowID,
+	); err != nil {
+		return fmt.Errorf("remove deleted row from fts: %w", err)
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE documents SET deleted_at = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND workspace_id = ? AND database_id = ? AND deleted_at IS NULL`,
+		now, rowID, workspaceID, databaseID,
+	); err != nil {
+		return fmt.Errorf("soft delete row: %w", err)
+	}
+
+	remaining, err := listActiveRowIDsExcluding(ctx, tx, workspaceID, databaseID, "")
+	if err != nil {
+		return err
+	}
+	for idx, id := range remaining {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE documents SET position = ? WHERE id = ? AND workspace_id = ?`,
+			idx, id, workspaceID,
+		); err != nil {
+			return fmt.Errorf("reindex remaining rows: %w", err)
+		}
+	}
+
+	return tx.Commit()
 }
 
 func loadDetail(ctx context.Context, q querier, workspaceID, databaseID string) (Detail, error) {

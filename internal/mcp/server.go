@@ -12,6 +12,7 @@ import (
 
 	"kibinotes/internal/apikeys"
 	"kibinotes/internal/blocks"
+	"kibinotes/internal/databases"
 	"kibinotes/internal/documents"
 	"kibinotes/internal/workspaces"
 )
@@ -31,17 +32,20 @@ type Server struct {
 	apiKeys    *apikeys.Repository
 	workspaces *workspaces.Repository
 	documents  *documents.Repository
+	databases  *databases.Repository
 }
 
 func NewServer(
 	apiKeysRepo *apikeys.Repository,
 	workspaceRepo *workspaces.Repository,
 	docRepo *documents.Repository,
+	dbRepo *databases.Repository,
 ) *Server {
 	return &Server{
 		apiKeys:    apiKeysRepo,
 		workspaces: workspaceRepo,
 		documents:  docRepo,
+		databases:  dbRepo,
 	}
 }
 
@@ -215,7 +219,7 @@ func (s *Server) handleRPC(ctx context.Context, authCtx apikeys.AuthContext, req
 					"name":    "kibinotes",
 					"version": "1.0.0",
 				},
-				"instructions": "kibinotes stores document content as canonical BlockNote Block[] JSON arrays so built-in blocks and custom elements (such as pageLink pills) are preserved losslessly. Call get_block_schema (or read kibinotes://schema/blocks) before creating or editing blocks. Prefer mutate_blocks for surgical block-level edits on existing documents.",
+				"instructions": "kibinotes stores document content as canonical BlockNote Block[] JSON arrays so built-in blocks and custom elements (such as pageLink pills and inline database blocks) are preserved losslessly. Call get_block_schema (or read kibinotes://schema/blocks) before creating or editing blocks. Prefer mutate_blocks for surgical block-level edits on existing documents. For structured collections, use list_databases / get_database to inspect properties (including select option ids), views, and rows, and use create_database / create_database_row / update_database_row (or get_document / mutate_blocks on a row's id) to manage items.",
 			},
 		}
 
@@ -433,6 +437,8 @@ func (s *Server) callTool(ctx context.Context, authCtx apikeys.AuthContext, name
 			DocumentID  string          `json:"documentId"`
 			Title       *string         `json:"title"`
 			Icon        *string         `json:"icon"`
+			FullWidth   *bool           `json:"fullWidth"`
+			Properties  map[string]any  `json:"properties"`
 			Blocks      json.RawMessage `json:"blocks"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DocumentID) == "" {
@@ -449,6 +455,8 @@ func (s *Server) callTool(ctx context.Context, authCtx apikeys.AuthContext, name
 		doc, err := s.documents.Update(ctx, authCtx.User.ID, args.WorkspaceID, args.DocumentID, documents.UpdateInput{
 			Title:       args.Title,
 			Icon:        args.Icon,
+			FullWidth:   args.FullWidth,
+			Properties:  args.Properties,
 			ContentJSON: contentJSON,
 		})
 		if err != nil {
@@ -552,6 +560,364 @@ func (s *Server) callTool(ctx context.Context, authCtx apikeys.AuthContext, name
 		}
 		return toolJSONResult(formatDocumentResponse(doc)), nil
 
+	case "list_databases":
+		var args struct {
+			WorkspaceID string `json:"workspaceId"`
+			DocumentID  string `json:"documentId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" {
+			return toolErrorResult("workspaceId is required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		items, err := s.databases.List(ctx, authCtx.User.ID, args.WorkspaceID, args.DocumentID)
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(map[string]any{"databases": items}), nil
+
+	case "get_database":
+		var args struct {
+			WorkspaceID string `json:"workspaceId"`
+			DatabaseID  string `json:"databaseId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" {
+			return toolErrorResult("workspaceId and databaseId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		detail, err := s.databases.Get(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID)
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(detail), nil
+
+	case "create_database":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID     string `json:"workspaceId"`
+			DocumentID      string `json:"documentId"`
+			Title           string `json:"title"`
+			InitialViewType string `json:"initialViewType"`
+			ShowTitle       *bool  `json:"showTitle"`
+			EmbedInDocument *bool  `json:"embedInDocument"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DocumentID) == "" {
+			return toolErrorResult("workspaceId and documentId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		detail, err := s.databases.Create(ctx, authCtx.User.ID, args.WorkspaceID, databases.CreateInput{
+			DocumentID:      args.DocumentID,
+			Title:           args.Title,
+			InitialViewType: args.InitialViewType,
+			ShowTitle:       args.ShowTitle,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		embed := true
+		if args.EmbedInDocument != nil {
+			embed = *args.EmbedInDocument
+		}
+		if embed {
+			blockJSON, _ := json.Marshal(map[string]any{
+				"type": "database",
+				"props": map[string]any{
+					"databaseId": detail.Database.ID,
+				},
+			})
+			if _, err := s.documents.MutateBlocks(ctx, authCtx.User.ID, args.WorkspaceID, detail.Database.DocumentID, blocks.Mutation{
+				Action: "append",
+				Block:  blockJSON,
+			}); err != nil {
+				return toolErrorResult(err.Error()), nil
+			}
+		}
+		return toolJSONResult(detail), nil
+
+	case "update_database":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string  `json:"workspaceId"`
+			DatabaseID  string  `json:"databaseId"`
+			Title       *string `json:"title"`
+			ShowTitle   *bool   `json:"showTitle"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" {
+			return toolErrorResult("workspaceId and databaseId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		updated, err := s.databases.Update(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, databases.UpdateInput{
+			Title:     args.Title,
+			ShowTitle: args.ShowTitle,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(updated), nil
+
+	case "delete_database":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string `json:"workspaceId"`
+			DatabaseID  string `json:"databaseId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" {
+			return toolErrorResult("workspaceId and databaseId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		if err := s.databases.Delete(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID); err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(map[string]any{"trashed": true}), nil
+
+	case "create_database_property":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string          `json:"workspaceId"`
+			DatabaseID  string          `json:"databaseId"`
+			Name        string          `json:"name"`
+			Type        string          `json:"type"`
+			Config      json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" {
+			return toolErrorResult("workspaceId and databaseId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		prop, err := s.databases.CreateProperty(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, databases.CreatePropertyInput{
+			Name:   args.Name,
+			Type:   args.Type,
+			Config: args.Config,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(prop), nil
+
+	case "update_database_property":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string          `json:"workspaceId"`
+			DatabaseID  string          `json:"databaseId"`
+			PropertyID  string          `json:"propertyId"`
+			Name        *string         `json:"name"`
+			Type        *string         `json:"type"`
+			Config      json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" || strings.TrimSpace(args.PropertyID) == "" {
+			return toolErrorResult("workspaceId, databaseId, and propertyId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		prop, err := s.databases.UpdateProperty(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, args.PropertyID, databases.UpdatePropertyInput{
+			Name:   args.Name,
+			Type:   args.Type,
+			Config: args.Config,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(prop), nil
+
+	case "delete_database_property":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string `json:"workspaceId"`
+			DatabaseID  string `json:"databaseId"`
+			PropertyID  string `json:"propertyId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" || strings.TrimSpace(args.PropertyID) == "" {
+			return toolErrorResult("workspaceId, databaseId, and propertyId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		if err := s.databases.DeleteProperty(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, args.PropertyID); err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(map[string]any{"deleted": true}), nil
+
+	case "create_database_view":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string          `json:"workspaceId"`
+			DatabaseID  string          `json:"databaseId"`
+			Name        string          `json:"name"`
+			Type        string          `json:"type"`
+			Config      json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" {
+			return toolErrorResult("workspaceId and databaseId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		view, err := s.databases.CreateView(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, databases.CreateViewInput{
+			Name:   args.Name,
+			Type:   args.Type,
+			Config: args.Config,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(view), nil
+
+	case "update_database_view":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string          `json:"workspaceId"`
+			DatabaseID  string          `json:"databaseId"`
+			ViewID      string          `json:"viewId"`
+			Name        *string         `json:"name"`
+			Type        *string         `json:"type"`
+			Config      json.RawMessage `json:"config"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" || strings.TrimSpace(args.ViewID) == "" {
+			return toolErrorResult("workspaceId, databaseId, and viewId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		view, err := s.databases.UpdateView(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, args.ViewID, databases.UpdateViewInput{
+			Name:   args.Name,
+			Type:   args.Type,
+			Config: args.Config,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(view), nil
+
+	case "delete_database_view":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string `json:"workspaceId"`
+			DatabaseID  string `json:"databaseId"`
+			ViewID      string `json:"viewId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" || strings.TrimSpace(args.ViewID) == "" {
+			return toolErrorResult("workspaceId, databaseId, and viewId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		if err := s.databases.DeleteView(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, args.ViewID); err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(map[string]any{"deleted": true}), nil
+
+	case "create_database_row":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string          `json:"workspaceId"`
+			DatabaseID  string          `json:"databaseId"`
+			Title       string          `json:"title"`
+			Icon        string          `json:"icon"`
+			Properties  map[string]any  `json:"properties"`
+			Blocks      json.RawMessage `json:"blocks"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" {
+			return toolErrorResult("workspaceId and databaseId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		contentJSON := ""
+		if trimmed := bytes.TrimSpace(args.Blocks); len(trimmed) > 0 && string(trimmed) != "null" {
+			contentJSON = string(trimmed)
+		}
+		row, err := s.databases.CreateRow(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, databases.CreateRowInput{
+			Title:       args.Title,
+			Icon:        args.Icon,
+			Properties:  args.Properties,
+			ContentJSON: contentJSON,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(row), nil
+
+	case "update_database_row":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string         `json:"workspaceId"`
+			DatabaseID  string         `json:"databaseId"`
+			RowID       string         `json:"rowId"`
+			Title       *string        `json:"title"`
+			Icon        *string        `json:"icon"`
+			Properties  map[string]any `json:"properties"`
+			Position    *int           `json:"position"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" || strings.TrimSpace(args.RowID) == "" {
+			return toolErrorResult("workspaceId, databaseId, and rowId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		row, err := s.databases.UpdateRow(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, args.RowID, databases.UpdateRowInput{
+			Title:      args.Title,
+			Icon:       args.Icon,
+			Properties: args.Properties,
+			Position:   args.Position,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(row), nil
+
+	case "delete_database_row":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string `json:"workspaceId"`
+			DatabaseID  string `json:"databaseId"`
+			RowID       string `json:"rowId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DatabaseID) == "" || strings.TrimSpace(args.RowID) == "" {
+			return toolErrorResult("workspaceId, databaseId, and rowId are required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		if err := s.databases.DeleteRow(ctx, authCtx.User.ID, args.WorkspaceID, args.DatabaseID, args.RowID); err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(map[string]any{"trashed": true}), nil
+
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}
@@ -562,19 +928,28 @@ func formatDocumentResponse(doc documents.Document) map[string]any {
 	if err != nil {
 		parsedBlocks = []blocks.Block{}
 	}
-	return map[string]any{
+	res := map[string]any{
 		"id":          doc.ID,
 		"workspaceId": doc.WorkspaceID,
 		"parentId":    doc.ParentID,
 		"isRoot":      doc.IsRoot,
 		"title":       doc.Title,
 		"icon":        doc.Icon,
+		"fullWidth":   doc.FullWidth,
 		"position":    doc.Position,
 		"createdAt":   doc.CreatedAt,
 		"updatedAt":   doc.UpdatedAt,
 		"contentText": doc.ContentText,
 		"blocks":      parsedBlocks,
 	}
+	if doc.DatabaseID != nil {
+		res["databaseId"] = *doc.DatabaseID
+		res["properties"] = doc.Properties
+	}
+	if doc.DatabaseContext != nil {
+		res["databaseContext"] = doc.DatabaseContext
+	}
+	return res
 }
 
 func toolJSONResult(payload any) map[string]any {
@@ -699,7 +1074,7 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "update_document",
-			Description: "Update a document's title, icon, and/or replace its entire blocks JSON array. Prefer mutate_blocks for partial edits.",
+			Description: "Update a document's title, icon, fullWidth, database row properties, and/or replace its entire blocks JSON array. Prefer mutate_blocks for partial edits.",
 			write:       true,
 			InputSchema: map[string]any{
 				"type":     "object",
@@ -709,6 +1084,8 @@ func toolDefinitions() []toolDefinition {
 					"documentId":  map[string]any{"type": "string"},
 					"title":       map[string]any{"type": "string"},
 					"icon":        map[string]any{"type": "string"},
+					"fullWidth":   map[string]any{"type": "boolean", "description": "Toggle full-width page layout"},
+					"properties":  map[string]any{"type": "object", "description": "Database row property values keyed by propertyId (database row pages only; set a key to null to clear it)"},
 					"blocks":      map[string]any{"type": "array", "description": "Full replacement BlockNote Block[] JSON array", "items": map[string]any{"type": "object"}},
 				},
 			},
@@ -770,6 +1147,218 @@ func toolDefinitions() []toolDefinition {
 				"properties": map[string]any{
 					"workspaceId": map[string]any{"type": "string"},
 					"documentId":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "list_databases",
+			Description: "List active inline databases in a workspace (optionally filtered to a single host documentId), including row counts.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string", "description": "Workspace UUID"},
+					"documentId":  map[string]any{"type": "string", "description": "Optional host document UUID to filter by"},
+				},
+			},
+		},
+		{
+			Name:        "get_database",
+			Description: "Fetch a full inline database including metadata, typed properties (and select/multi_select option ids), saved views, and all active rows.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string", "description": "Workspace UUID"},
+					"databaseId":  map[string]any{"type": "string", "description": "Database UUID"},
+				},
+			},
+		},
+		{
+			Name:        "create_database",
+			Description: "Create an inline database anchored to a host document with default Status/Tags properties and an initial view (table, board, or list). Appends a database block to the host document by default.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "documentId"},
+				"properties": map[string]any{
+					"workspaceId":     map[string]any{"type": "string"},
+					"documentId":      map[string]any{"type": "string", "description": "Active host document UUID"},
+					"title":           map[string]any{"type": "string", "description": "Optional database title"},
+					"initialViewType": map[string]any{"type": "string", "enum": []string{"table", "board", "list"}, "description": "Initial view layout (default: table)"},
+					"showTitle":       map[string]any{"type": "boolean", "description": "Whether to display the database title header (default: true)"},
+					"embedInDocument": map[string]any{"type": "boolean", "description": "Append a database block referencing the new database to documentId (default: true)"},
+				},
+			},
+		},
+		{
+			Name:        "update_database",
+			Description: "Update an inline database's title and/or header title visibility (showTitle).",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"title":       map[string]any{"type": "string"},
+					"showTitle":   map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "delete_database",
+			Description: "Soft-delete an inline database and move all its active rows into Trash.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "create_database_property",
+			Description: "Add a typed property column to a database. For select/multi_select, pass config: { options: [{ id, label, color }] }.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "name", "type"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"name":        map[string]any{"type": "string"},
+					"type":        map[string]any{"type": "string", "enum": []string{"text", "number", "checkbox", "select", "multi_select", "date", "url"}},
+					"config":      map[string]any{"type": "object", "description": "Optional property config (e.g. { options: [{ id, label, color }] } for select/multi_select)"},
+				},
+			},
+		},
+		{
+			Name:        "update_database_property",
+			Description: "Update a database property's name, type, or option config.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "propertyId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"propertyId":  map[string]any{"type": "string"},
+					"name":        map[string]any{"type": "string"},
+					"type":        map[string]any{"type": "string", "enum": []string{"text", "number", "checkbox", "select", "multi_select", "date", "url"}},
+					"config":      map[string]any{"type": "object"},
+				},
+			},
+		},
+		{
+			Name:        "delete_database_property",
+			Description: "Delete a property column from a database.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "propertyId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"propertyId":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "create_database_view",
+			Description: "Create a saved view (table, board, or list) on a database.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "type"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"name":        map[string]any{"type": "string"},
+					"type":        map[string]any{"type": "string", "enum": []string{"table", "board", "list"}},
+					"config":      map[string]any{"type": "object", "description": "Optional view config (visiblePropertyIds, filters, sorts, groupByPropertyId)"},
+				},
+			},
+		},
+		{
+			Name:        "update_database_view",
+			Description: "Update a saved database view's name, layout type, or filter/sort/visibility/groupBy config.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "viewId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"viewId":      map[string]any{"type": "string"},
+					"name":        map[string]any{"type": "string"},
+					"type":        map[string]any{"type": "string", "enum": []string{"table", "board", "list"}},
+					"config":      map[string]any{"type": "object"},
+				},
+			},
+		},
+		{
+			Name:        "delete_database_view",
+			Description: "Delete a saved view from a database (cannot delete the last remaining view).",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "viewId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"viewId":      map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "create_database_row",
+			Description: "Add a new row page to a database with optional title, icon, typed property values (keyed by propertyId; use option id for select/multi_select), and initial BlockNote blocks.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"title":       map[string]any{"type": "string"},
+					"icon":        map[string]any{"type": "string", "description": "Optional icon token (e.g. emoji:1f680 or lucide:star)"},
+					"properties":  map[string]any{"type": "object", "description": "Property values keyed by propertyId"},
+					"blocks":      map[string]any{"type": "array", "description": "Optional initial BlockNote Block[] JSON array for the row's page body", "items": map[string]any{"type": "object"}},
+				},
+			},
+		},
+		{
+			Name:        "update_database_row",
+			Description: "Update a database row's title, icon, property values (pass null for a propertyId to clear it), and/or zero-based order position.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "rowId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"rowId":       map[string]any{"type": "string"},
+					"title":       map[string]any{"type": "string"},
+					"icon":        map[string]any{"type": "string"},
+					"properties":  map[string]any{"type": "object", "description": "Partial property values keyed by propertyId (null clears a property)"},
+					"position":    map[string]any{"type": "integer", "minimum": 0},
+				},
+			},
+		},
+		{
+			Name:        "delete_database_row",
+			Description: "Soft-delete a single row from a database into Trash.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId", "databaseId", "rowId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string"},
+					"databaseId":  map[string]any{"type": "string"},
+					"rowId":       map[string]any{"type": "string"},
 				},
 			},
 		},
