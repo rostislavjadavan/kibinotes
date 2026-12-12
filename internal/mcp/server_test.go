@@ -521,3 +521,108 @@ func TestMCPDatabaseToolsAndScoping(t *testing.T) {
 		t.Fatalf("delete_database failed: %s", out)
 	}
 }
+
+func TestMCPWorkspaceWriteToolsAndScoping(t *testing.T) {
+	srv, authSvc, _, _, keyRepo := setupMCP(t)
+	ctx := context.Background()
+
+	alice, err := authSvc.Signup(ctx, "alice", "password123")
+	if err != nil {
+		t.Fatalf("signup: %v", err)
+	}
+
+	scopedWriteKey, err := keyRepo.Create(ctx, alice.User.ID, apikeys.CreateInput{
+		Name:         "Scoped Write",
+		AllowMCP:     true,
+		Permission:   apikeys.PermissionWrite,
+		WorkspaceIDs: []string{alice.DefaultWorkspaceID},
+	})
+	if err != nil {
+		t.Fatalf("create scoped write key: %v", err)
+	}
+
+	allWriteKey, err := keyRepo.Create(ctx, alice.User.ID, apikeys.CreateInput{
+		Name:          "All Write",
+		AllowMCP:      true,
+		Permission:    apikeys.PermissionWrite,
+		AllWorkspaces: true,
+	})
+	if err != nil {
+		t.Fatalf("create all write key: %v", err)
+	}
+
+	callTool := func(token, toolName string, args map[string]any) (string, bool) {
+		t.Helper()
+		rec := postMCP(t, srv, token, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": toolName, "arguments": args},
+		})
+		var resp struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		text := ""
+		if len(resp.Result.Content) > 0 {
+			text = resp.Result.Content[0].Text
+		}
+		return text, resp.Result.IsError
+	}
+
+	// Scoped write key should NOT list or execute create_workspace.
+	toolsRec := postMCP(t, srv, scopedWriteKey.Secret, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/list",
+	})
+	if strings.Contains(toolsRec.Body.String(), `"create_workspace"`) {
+		t.Fatalf("scoped key should not list create_workspace: %s", toolsRec.Body.String())
+	}
+	if _, isErr := callTool(scopedWriteKey.Secret, "create_workspace", map[string]any{"name": "Denied"}); !isErr {
+		t.Fatal("expected scoped key to fail create_workspace")
+	}
+
+	// Cannot delete last remaining workspace.
+	if _, isErr := callTool(allWriteKey.Secret, "delete_workspace", map[string]any{"workspaceId": alice.DefaultWorkspaceID}); !isErr {
+		t.Fatal("expected error deleting last remaining workspace")
+	}
+
+	// All-workspaces write key can create, update, and delete a workspace.
+	createdText, isErr := callTool(allWriteKey.Secret, "create_workspace", map[string]any{"name": "Sandbox"})
+	if isErr {
+		t.Fatalf("create_workspace failed: %s", createdText)
+	}
+	var ws struct {
+		ID             string `json:"id"`
+		RootDocumentID string `json:"rootDocumentId"`
+	}
+	_ = json.Unmarshal([]byte(createdText), &ws)
+	if ws.ID == "" || ws.RootDocumentID == "" {
+		t.Fatalf("unexpected created workspace: %s", createdText)
+	}
+
+	updText, isErr := callTool(allWriteKey.Secret, "update_workspace", map[string]any{
+		"workspaceId": ws.ID,
+		"name":        "Sandbox Renamed",
+		"color":       "blue",
+	})
+	if isErr || !strings.Contains(updText, "Sandbox Renamed") {
+		t.Fatalf("update_workspace failed: %s", updText)
+	}
+
+	// Scoped key cannot delete the newly created workspace it doesn't have access to.
+	if _, isErr := callTool(scopedWriteKey.Secret, "delete_workspace", map[string]any{"workspaceId": ws.ID}); !isErr {
+		t.Fatal("expected scoped key rejected on unscoped workspace delete")
+	}
+
+	// All-workspaces write key deletes Sandbox cleanly.
+	if delText, isErr := callTool(allWriteKey.Secret, "delete_workspace", map[string]any{"workspaceId": ws.ID}); isErr {
+		t.Fatalf("delete_workspace failed: %s", delText)
+	}
+}

@@ -69,10 +69,11 @@ type rpcError struct {
 }
 
 type toolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-	write       bool
+	Name              string         `json:"name"`
+	Description       string         `json:"description"`
+	InputSchema       map[string]any `json:"inputSchema"`
+	write             bool
+	allWorkspacesOnly bool
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +273,9 @@ func (s *Server) handleRPC(ctx context.Context, authCtx apikeys.AuthContext, req
 			if t.write && !authCtx.Key.CanWrite() {
 				continue
 			}
+			if t.allWorkspacesOnly && !authCtx.Key.AllWorkspaces {
+				continue
+			}
 			visible = append(visible, t)
 		}
 		return &rpcResponse{
@@ -333,6 +337,69 @@ func (s *Server) callTool(ctx context.Context, authCtx apikeys.AuthContext, name
 			}
 		}
 		return toolJSONResult(map[string]any{"workspaces": filtered}), nil
+
+	case "create_workspace":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		if !authCtx.Key.AllWorkspaces {
+			return toolErrorResult("API key scoped to specific workspaces cannot create workspaces"), nil
+		}
+		var args struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.Name) == "" {
+			return toolErrorResult("name is required"), nil
+		}
+		ws, err := s.workspaces.Create(ctx, authCtx.User.ID, args.Name)
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(ws), nil
+
+	case "update_workspace":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string  `json:"workspaceId"`
+			Name        *string `json:"name"`
+			Icon        *string `json:"icon"`
+			Color       *string `json:"color"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" {
+			return toolErrorResult("workspaceId is required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		ws, err := s.workspaces.Update(ctx, authCtx.User.ID, args.WorkspaceID, workspaces.UpdateInput{
+			Name:  args.Name,
+			Icon:  args.Icon,
+			Color: args.Color,
+		})
+		if err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(ws), nil
+
+	case "delete_workspace":
+		if !authCtx.Key.CanWrite() {
+			return toolErrorResult("API key is read-only"), nil
+		}
+		var args struct {
+			WorkspaceID string `json:"workspaceId"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" {
+			return toolErrorResult("workspaceId is required"), nil
+		}
+		if !authCtx.Key.CanAccessWorkspace(args.WorkspaceID) {
+			return toolErrorResult("API key does not have access to this workspace"), nil
+		}
+		if err := s.workspaces.Delete(ctx, authCtx.User.ID, args.WorkspaceID); err != nil {
+			return toolErrorResult(err.Error()), nil
+		}
+		return toolJSONResult(map[string]any{"deleted": true}), nil
 
 	case "list_documents":
 		var args struct {
@@ -1008,6 +1075,46 @@ func toolDefinitions() []toolDefinition {
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:              "create_workspace",
+			Description:       "Create a new workspace along with its root document (requires a write key with all-workspaces access).",
+			write:             true,
+			allWorkspacesOnly: true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"name"},
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "Workspace name (1-80 characters)"},
+				},
+			},
+		},
+		{
+			Name:        "update_workspace",
+			Description: "Update a workspace's name, icon token, and/or badge color.",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string", "description": "Workspace UUID"},
+					"name":        map[string]any{"type": "string", "description": "Workspace name (1-80 characters)"},
+					"icon":        map[string]any{"type": "string", "description": "Optional icon token (or empty string to use letter badge)"},
+					"color":       map[string]any{"type": "string", "description": "Optional badge color (none, default, slate, red, orange, amber, green, teal, blue, indigo, purple, pink)"},
+				},
+			},
+		},
+		{
+			Name:        "delete_workspace",
+			Description: "Permanently delete a workspace and all its documents, databases, and FTS entries (cannot delete the user's last remaining workspace).",
+			write:       true,
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"workspaceId"},
+				"properties": map[string]any{
+					"workspaceId": map[string]any{"type": "string", "description": "Workspace UUID"},
+				},
 			},
 		},
 		{
