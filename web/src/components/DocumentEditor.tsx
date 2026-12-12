@@ -45,6 +45,27 @@ import { cn } from '@/lib/utils'
 
 export type SaveState = 'saved' | 'saving' | 'unsaved' | 'error'
 
+// BlockNote's SuggestionMenu renders a group header every time item.group changes
+// using key={group}. Keeping identical groups contiguous ensures React never sees
+// duplicate group keys across empty or fuzzy-filtered slash menu queries.
+function groupSlashMenuItemsContiguously<T extends { group?: string }>(items: T[]): T[] {
+  const grouped = new Map<string, T[]>()
+  for (const item of items) {
+    const key = item.group ?? ''
+    const bucket = grouped.get(key)
+    if (bucket) {
+      bucket.push(item)
+    } else {
+      grouped.set(key, [item])
+    }
+  }
+  const result: T[] = []
+  for (const bucket of grouped.values()) {
+    result.push(...bucket)
+  }
+  return result
+}
+
 function getSideMenuCrossAxisOffset(block?: { type: string; props?: Record<string, unknown> }): number {
   if (!block) return 0
   if (block.type === 'heading') {
@@ -417,18 +438,20 @@ export function DocumentEditor({
           void insertInlineDatabase('list', 'Untitled list')
         },
       }
-      return filterSuggestionItems(
-        [
-          ...defaults,
-          calloutItem,
-          ...multiColumnItems,
-          databaseTableItem,
-          databaseBoardItem,
-          databaseListItem,
-          linkToPageItem,
-          childPagesItem,
-        ],
-        query,
+      return groupSlashMenuItemsContiguously(
+        filterSuggestionItems(
+          [
+            ...defaults,
+            calloutItem,
+            ...multiColumnItems,
+            databaseTableItem,
+            databaseBoardItem,
+            databaseListItem,
+            linkToPageItem,
+            childPagesItem,
+          ],
+          query,
+        ),
       )
     },
     [editor, insertInlineDatabase],

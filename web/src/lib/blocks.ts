@@ -42,6 +42,25 @@ export type KibinotesPartialBlock = PartialBlock<
   typeof kibinotesSchema.styleSchema
 >
 
+function normalizeInitialBlocks(blocks: unknown[]): KibinotesPartialBlock[] {
+  return blocks.map((raw) => {
+    if (!raw || typeof raw !== 'object') return raw as KibinotesPartialBlock
+    const block = raw as Record<string, unknown>
+    const rawChildren = Array.isArray(block.children) ? block.children : undefined
+    if (block.type === 'callout') {
+      const normalizedChildren =
+        rawChildren && rawChildren.length > 0
+          ? normalizeInitialBlocks(rawChildren)
+          : [{ type: 'paragraph' as const }]
+      return { ...block, children: normalizedChildren } as KibinotesPartialBlock
+    }
+    if (rawChildren) {
+      return { ...block, children: normalizeInitialBlocks(rawChildren) } as KibinotesPartialBlock
+    }
+    return block as KibinotesPartialBlock
+  })
+}
+
 export function parseInitialBlocks(contentJson: string): KibinotesPartialBlock[] | undefined {
   if (!contentJson || contentJson.trim() === '' || contentJson.trim() === '[]') {
     return undefined
@@ -49,7 +68,7 @@ export function parseInitialBlocks(contentJson: string): KibinotesPartialBlock[]
   try {
     const parsed = JSON.parse(contentJson)
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as KibinotesPartialBlock[]
+      return normalizeInitialBlocks(parsed)
     }
   } catch {
     // Fallback to empty editor if malformed

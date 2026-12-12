@@ -582,6 +582,7 @@
 
 .kibinotes-editor .bn-block-column {
   min-width: 0;
+  overflow: visible;
   padding: 6px 14px 6px 22px;
 }
 

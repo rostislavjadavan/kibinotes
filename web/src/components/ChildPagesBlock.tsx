@@ -235,10 +235,10 @@ export const ChildPagesBlock = createReactBlockSpec(
               ref={controlsRef}
               onMouseDown={(e) => e.stopPropagation()}
               className={cn(
-                'bn-drag-exclude absolute bottom-full left-0 z-20 pb-1 transition-opacity',
+                'bn-drag-exclude absolute bottom-full left-0 pb-1 transition-opacity',
                 openMenu !== 'none'
-                  ? 'opacity-100'
-                  : 'pointer-events-none opacity-0 group-hover/childpages:pointer-events-auto group-hover/childpages:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
+                  ? 'z-30 opacity-100'
+                  : 'z-20 pointer-events-none opacity-0 group-hover/childpages:pointer-events-auto group-hover/childpages:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
               )}
             >
               <div className="flex items-center gap-0.5 rounded-md border border-border/75 bg-background/95 p-0.5 shadow-xs backdrop-blur-xs">
