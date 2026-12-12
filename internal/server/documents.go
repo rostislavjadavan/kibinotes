@@ -83,6 +83,8 @@ func (a *App) handleUpdateDocument(c echo.Context) error {
 	var input struct {
 		Title       *string         `json:"title"`
 		Icon        *string         `json:"icon"`
+		FullWidth   *bool           `json:"fullWidth"`
+		Properties  map[string]any  `json:"properties"`
 		ContentJSON *string         `json:"contentJson"`
 		Blocks      json.RawMessage `json:"blocks"`
 		ContentText *string         `json:"contentText"`
@@ -101,6 +103,8 @@ func (a *App) handleUpdateDocument(c echo.Context) error {
 	doc, err := a.documents.Update(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"), documents.UpdateInput{
 		Title:       input.Title,
 		Icon:        input.Icon,
+		FullWidth:   input.FullWidth,
+		Properties:  input.Properties,
 		ContentJSON: contentJSON,
 		ContentText: input.ContentText,
 	})

@@ -773,7 +773,42 @@
 }
 
 /* ==========================================================================
-   Placeholders, Side Menu & Floating Menus
+   Inline Database Block & Custom Block SVG Guard
+   ========================================================================== */
+
+/* Prevent @blocknote/shadcn's `.bn-shadcn svg:not([class*=size-]) { width: revert; height: revert; }`
+   from inflating custom-block icons to 24px. */
+.kibinotes-editor .kibinotes-database-block svg,
+.kibinotes-editor .kibinotes-child-pages-wrap svg,
+.kibinotes-editor .kibinotes-callout svg {
+  flex-shrink: 0;
+}
+
+.kibinotes-editor .bn-block-outer:has(> .bn-block > .bn-block-content[data-content-type="database"]),
+.kibinotes-editor .bn-block-outer:has(> .bn-block > .bn-react-node-view-renderer > .bn-block-content[data-content-type="database"]) {
+  margin: 0.9rem 0;
+  background-color: transparent !important;
+}
+
+.kibinotes-editor .bn-block:has(> .bn-block-content[data-content-type="database"]),
+.kibinotes-editor .bn-block:has(> .bn-react-node-view-renderer > .bn-block-content[data-content-type="database"]),
+.kibinotes-editor .bn-react-node-view-renderer:has(> .bn-block-content[data-content-type="database"]),
+.kibinotes-editor .bn-block-content[data-content-type="database"] {
+  background-color: transparent !important;
+  width: 100%;
+  padding: 0;
+}
+
+/* Keep BlockNote's blue block-selection overlay painted uniformly above sticky Table columns (z-10) */
+.kibinotes-editor .bn-block-content[data-content-type="database"].ProseMirror-selectednode > *:after,
+.kibinotes-editor .ProseMirror-selectednode > .bn-block-content[data-content-type="database"] > *:after,
+.kibinotes-editor .bn-block-content[data-content-type="database"] .ProseMirror-selectednode:after {
+  z-index: 30;
+  border-radius: 0.75rem;
+}
+
+/* ==========================================================================
+   Placeholders, Side Menu, Slash Menu & Floating Menus
    ========================================================================== */
 
 .kibinotes-editor .bn-block-content:has(.ProseMirror-trailingBreak:only-child):after {
@@ -799,4 +834,70 @@
 .dark .kibinotes-editor .bn-shadcn .bn-suggestion-menu,
 .dark .kibinotes-editor .bn-shadcn .bn-toolbar {
   box-shadow: 0 10px 28px -4px rgb(0 0 0 / 0.45), 0 2px 8px -1px rgb(0 0 0 / 0.3);
+}
+
+/* Compact, app-consistent Slash Command Menu (overrides @blocknote/shadcn's 16px titles & p-3 icons) */
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu {
+  min-width: 248px;
+  max-width: 300px;
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-label {
+  padding: 6px 8px 3px;
+  font-size: 0.6875rem; /* 11px */
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-item {
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 0.8125rem; /* 13px */
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-item [data-position="left"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid color-mix(in oklch, var(--border) 80%, transparent);
+  background-color: color-mix(in oklch, var(--muted) 55%, transparent);
+  flex-shrink: 0;
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-item [data-position="left"] svg {
+  width: 14px;
+  height: 14px;
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-item > .flex-1 {
+  min-width: 0;
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-item > .flex-1 > div:first-child {
+  font-size: 0.8125rem; /* 13px */
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-item > .flex-1 > div:nth-child(2) {
+  font-size: 0.71875rem; /* 11.5px */
+  line-height: 1.3;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kibinotes-editor .bn-shadcn .bn-suggestion-menu-item [data-position="right"] {
+  font-size: 0.65625rem; /* 10.5px */
 }

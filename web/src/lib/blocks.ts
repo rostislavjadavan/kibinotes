@@ -9,6 +9,7 @@ import { codeBlockOptions } from '@blocknote/code-block'
 import { withMultiColumn } from '@blocknote/xl-multi-column'
 import { CalloutBlock } from '@/components/CalloutBlock'
 import { ChildPagesBlock } from '@/components/ChildPagesBlock'
+import { DatabaseBlock } from '@/components/database/DatabaseBlock'
 import { PageLinkInline } from '@/components/PageLinkInline'
 
 const {
@@ -26,6 +27,7 @@ export const kibinotesSchema = withMultiColumn(
       codeBlock: createCodeBlockSpec(codeBlockOptions),
       callout: CalloutBlock(),
       childPages: ChildPagesBlock(),
+      database: DatabaseBlock(),
     },
     inlineContentSpecs: {
       ...defaultInlineContentSpecs,

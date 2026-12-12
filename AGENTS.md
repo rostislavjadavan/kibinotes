@@ -6,6 +6,7 @@ This guide defines working rules, architectural boundaries, and verification ste
 
 - Read the specification under [`docs/`](./docs/README.md) before making product, schema, API, or frontend architecture decisions:
   - [`docs/product.md`](./docs/product.md) — product behavior & UX rules
+  - [`docs/design.md`](./docs/design.md) — visual design system, typography scale, `size-*` icon sizing rules & menu consistency
   - [`docs/architecture.md`](./docs/architecture.md) — deployment contract, backend packages & frontend stack
   - [`docs/data-model.md`](./docs/data-model.md) — SQLite schema, FTS5 & migrations
   - [`docs/api.md`](./docs/api.md) — `/api/*` HTTP endpoints & contracts
@@ -56,6 +57,7 @@ Keep the Mosaic Stack Starter deployment contract intact:
 - Keep all frontend code under `web/src/` (`api/`, `components/`, `pages/`, `hooks/`, `lib/`).
 - Always call relative `/api/...` URLs so dev and production share the same origin and cookies.
 - Render modal overlays via `createPortal(..., document.body)` (`components/ui/dialog.tsx`) so sidebar CSS transforms cannot trap fixed dialogs.
+- **Design & Icon Consistency (`docs/design.md`):** Follow [`docs/design.md`](./docs/design.md) for chrome typography (`11px` group headers, `12px` meta, `13px` controls/menus) and **always use Tailwind `size-*` (`size-3`, `size-3.5`, `size-4`) on SVG icons** (never `h-* w-*` alone) so `@blocknote/shadcn`'s `svg:not([class*=size-])` rule never inflates icons to `24px`.
 - **BlockNote v1 schema:** Strip media blocks (`image`, `video`, `audio`, `file`) from the BlockNote schema and slash menu until Iteration 2 media support is implemented.
 - **Autosave:** Debounce editor & title updates, show clear save state, and flush pending changes on document switch and unload.
 

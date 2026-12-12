@@ -26,7 +26,107 @@ export interface DocumentTreeItem {
   updatedAt: string
 }
 
+export type DatabasePropertyType =
+  | 'text'
+  | 'number'
+  | 'checkbox'
+  | 'select'
+  | 'multi_select'
+  | 'date'
+  | 'url'
+
+export type DatabaseViewType = 'table' | 'list' | 'board'
+
+export interface SelectOption {
+  id: string
+  label: string
+  color: string
+}
+
+export interface DatabasePropertyConfig {
+  options?: SelectOption[]
+}
+
+export interface DatabaseProperty {
+  id: string
+  databaseId: string
+  name: string
+  type: DatabasePropertyType
+  config: DatabasePropertyConfig
+  position: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface DatabaseFilterRule {
+  propertyId: string
+  op: string
+  value?: string | number | boolean | null
+}
+
+export interface DatabaseSortRule {
+  propertyId: string
+  direction: 'asc' | 'desc'
+}
+
+export interface DatabaseViewConfig {
+  visiblePropertyIds?: string[]
+  filters?: DatabaseFilterRule[]
+  sorts?: DatabaseSortRule[]
+  groupByPropertyId?: string
+}
+
+export interface DatabaseView {
+  id: string
+  databaseId: string
+  name: string
+  type: DatabaseViewType
+  config: DatabaseViewConfig
+  position: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface DatabaseRecord {
+  id: string
+  workspaceId: string
+  documentId: string
+  title: string
+  showTitle: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface DatabaseRow {
+  id: string
+  databaseId: string
+  title: string
+  icon: string
+  position: number
+  properties: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface DatabaseDetail {
+  database: DatabaseRecord
+  properties: DatabaseProperty[]
+  views: DatabaseView[]
+  rows: DatabaseRow[]
+}
+
+export interface DocumentDatabaseContext {
+  id: string
+  title: string
+  hostDocumentId: string
+  properties: DatabaseProperty[]
+}
+
 export interface DocumentDetail extends DocumentTreeItem {
+  fullWidth: boolean
+  databaseId?: string
+  properties?: Record<string, unknown>
+  databaseContext?: DocumentDatabaseContext
   contentJson: string
   contentText: string
   createdAt: string
@@ -181,7 +281,14 @@ export const api = {
     update: (
       workspaceId: string,
       docId: string,
-      patch: { title?: string; icon?: string; contentJson?: string; contentText?: string },
+      patch: {
+        title?: string
+        icon?: string
+        fullWidth?: boolean
+        properties?: Record<string, unknown>
+        contentJson?: string
+        contentText?: string
+      },
       options?: { keepalive?: boolean },
     ) =>
       request<DocumentDetail>(
@@ -213,6 +320,138 @@ export const api = {
     search: (workspaceId: string, query: string) =>
       request<{ results: SearchResult[] }>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/search?q=${encodeURIComponent(query)}`,
+      ),
+  },
+  databases: {
+    create: (
+      workspaceId: string,
+      input: { documentId: string; title?: string; initialViewType?: DatabaseViewType },
+    ) =>
+      request<DatabaseDetail>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      ),
+    get: (workspaceId: string, databaseId: string) =>
+      request<DatabaseDetail>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}`,
+      ),
+    update: (
+      workspaceId: string,
+      databaseId: string,
+      patch: { title?: string; showTitle?: boolean },
+    ) =>
+      request<DatabaseRecord>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        },
+      ),
+    delete: (workspaceId: string, databaseId: string) =>
+      request<void>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}`,
+        { method: 'DELETE' },
+      ),
+    createProperty: (
+      workspaceId: string,
+      databaseId: string,
+      input: { name: string; type: DatabasePropertyType; config?: DatabasePropertyConfig },
+    ) =>
+      request<DatabaseProperty>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/properties`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      ),
+    updateProperty: (
+      workspaceId: string,
+      databaseId: string,
+      propertyId: string,
+      patch: { name?: string; type?: DatabasePropertyType; config?: DatabasePropertyConfig },
+    ) =>
+      request<DatabaseProperty>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/properties/${encodeURIComponent(propertyId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        },
+      ),
+    deleteProperty: (workspaceId: string, databaseId: string, propertyId: string) =>
+      request<void>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/properties/${encodeURIComponent(propertyId)}`,
+        { method: 'DELETE' },
+      ),
+    reorderProperties: (workspaceId: string, databaseId: string, propertyIds: string[]) =>
+      request<void>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/properties/reorder`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ propertyIds }),
+        },
+      ),
+    createView: (
+      workspaceId: string,
+      databaseId: string,
+      input: { name?: string; type: DatabaseViewType; config?: DatabaseViewConfig },
+    ) =>
+      request<DatabaseView>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/views`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      ),
+    updateView: (
+      workspaceId: string,
+      databaseId: string,
+      viewId: string,
+      patch: { name?: string; type?: DatabaseViewType; config?: DatabaseViewConfig },
+    ) =>
+      request<DatabaseView>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/views/${encodeURIComponent(viewId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        },
+      ),
+    deleteView: (workspaceId: string, databaseId: string, viewId: string) =>
+      request<void>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/views/${encodeURIComponent(viewId)}`,
+        { method: 'DELETE' },
+      ),
+    createRow: (
+      workspaceId: string,
+      databaseId: string,
+      input?: { title?: string; icon?: string; properties?: Record<string, unknown> },
+    ) =>
+      request<DatabaseRow>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/rows`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input ?? {}),
+        },
+      ),
+    updateRow: (
+      workspaceId: string,
+      databaseId: string,
+      rowId: string,
+      patch: {
+        title?: string
+        icon?: string
+        properties?: Record<string, unknown>
+        position?: number
+      },
+    ) =>
+      request<DatabaseRow>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/databases/${encodeURIComponent(databaseId)}/rows/${encodeURIComponent(rowId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        },
       ),
   },
   trash: {

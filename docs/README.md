@@ -7,6 +7,7 @@ Living product and technical specification for **kibinotes**, an early-Notion-st
 | Document | Covers |
 |---|---|
 | [Product Behavior](./product.md) | Accounts, workspaces, drag-and-drop tree, Trash, BlockNote editor, icons, search, user settings, and layout |
+| [Design Guidelines](./design.md) | Visual philosophy, chrome vs. content typography scale, `size-*` icon proportion rules, menus, and layout standards |
 | [Architecture & Stack](./architecture.md) | Single-binary deployment, Go backend packages, background workers, and React/Tailwind/BlockNote frontend |
 | [Data Model](./data-model.md) | SQLite schema, constraints, FTS5 full-text search, and numbered migration history |
 | [HTTP API](./api.md) | Cookie authentication contract and `/api/*` endpoints for auth, workspaces, documents, search, and Trash |

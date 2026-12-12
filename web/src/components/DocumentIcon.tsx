@@ -407,7 +407,7 @@ export function DocumentIcon({
           aria-hidden="true"
           style={{ containerType: 'size' }}
           className={cn(
-            'inline-flex h-4 w-4 shrink-0 items-center justify-center select-none',
+            'inline-flex size-3.5 shrink-0 items-center justify-center select-none',
             className,
           )}
         >
@@ -438,13 +438,13 @@ export function DocumentIcon({
     return (
       <Icon
         icon={fullName}
-        className={cn('h-4 w-4 shrink-0', colorClass, className)}
+        className={cn('size-3.5 shrink-0', colorClass, className)}
       />
     )
   }
 
   const Fallback = isRoot ? Home : FileText
-  return <Fallback className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground', className)} />
+  return <Fallback className={cn('size-3.5 shrink-0 text-muted-foreground', className)} />
 }
 
 const PAGE_SIZE = 176
@@ -603,7 +603,7 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
 
           {/* Search input */}
           <div className="flex items-center gap-2 border-b px-3 py-2">
-            <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               ref={inputRef}
               type="text"
@@ -620,7 +620,7 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
                 onClick={() => setQuery('')}
                 className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
               >
-                <X className="h-3 w-3" />
+                <X className="size-3" />
               </button>
             )}
           </div>
@@ -687,7 +687,7 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
           <div ref={gridRef} className="max-h-80 overflow-y-auto p-1.5">
             {loading ? (
               <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="size-4 animate-spin" />
                 Loading {activeMeta.label} icons…
               </div>
             ) : visible.length === 0 ? (

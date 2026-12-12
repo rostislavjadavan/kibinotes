@@ -118,7 +118,7 @@ export const CalloutBlock = createReactBlockSpec(
                   pickerOpen && 'bg-background text-foreground',
                 )}
               >
-                <Palette className="h-3.5 w-3.5" />
+                <Palette className="size-3.5" />
               </button>
 
               {pickerOpen && (

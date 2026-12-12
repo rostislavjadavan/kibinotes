@@ -258,7 +258,7 @@ export const ChildPagesBlock = createReactBlockSpec(
                     }}
                     className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="size-3.5" />
                   </button>
                 )}
 
@@ -282,7 +282,7 @@ export const ChildPagesBlock = createReactBlockSpec(
                     openMenu === 'settings' && 'bg-accent text-foreground',
                   )}
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <SlidersHorizontal className="size-3.5" />
                 </button>
 
                 <button
@@ -300,7 +300,7 @@ export const ChildPagesBlock = createReactBlockSpec(
                     openMenu === 'color' && 'bg-accent text-foreground',
                   )}
                 >
-                  <Palette className="h-3.5 w-3.5" />
+                  <Palette className="size-3.5" />
                 </button>
               </div>
 
@@ -360,13 +360,13 @@ export const ChildPagesBlock = createReactBlockSpec(
                           aria-label="Back to settings"
                           className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
                         >
-                          <ArrowLeft className="h-3.5 w-3.5" />
+                          <ArrowLeft className="size-3.5" />
                         </button>
                         <span className="text-xs font-medium">Source page</span>
                       </div>
 
                       <div className="relative mb-2">
-                        <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                        <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                         <input
                           ref={searchInputRef}
                           type="text"
@@ -399,7 +399,7 @@ export const ChildPagesBlock = createReactBlockSpec(
                               <span className="truncate">This page</span>
                             </span>
                             {!isCustomSource && (
-                              <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />
+                              <Check className="size-3.5 shrink-0 text-foreground" />
                             )}
                           </button>
                         )}
@@ -437,7 +437,7 @@ export const ChildPagesBlock = createReactBlockSpec(
                                 </span>
                               </span>
                               {isSelected && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />
+                                <Check className="size-3.5 shrink-0 text-foreground" />
                               )}
                             </button>
                           )
@@ -607,7 +607,7 @@ export const ChildPagesBlock = createReactBlockSpec(
                     }}
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground cursor-pointer"
                   >
-                    <Plus className="h-3 w-3" />
+                    <Plus className="size-3" />
                     New subpage
                   </button>
                 )}

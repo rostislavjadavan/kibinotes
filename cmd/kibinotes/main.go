@@ -9,6 +9,7 @@ import (
 	"kibinotes/internal/apikeys"
 	"kibinotes/internal/auth"
 	"kibinotes/internal/config"
+	"kibinotes/internal/databases"
 	"kibinotes/internal/db"
 	"kibinotes/internal/documents"
 	"kibinotes/internal/server"
@@ -67,6 +68,7 @@ func main() {
 		auth.NewService(conn),
 		workspaces.NewRepository(conn),
 		docRepo,
+		databases.NewRepository(conn),
 		apikeys.NewRepository(conn),
 		server.Options{
 			CookieSecure:  cfg.CookieSecure,

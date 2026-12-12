@@ -3,6 +3,7 @@ package documents
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -38,19 +39,39 @@ type TreeItem struct {
 	UpdatedAt   string  `json:"updatedAt"`
 }
 
+type DatabasePropertySummary struct {
+	ID         string          `json:"id"`
+	DatabaseID string          `json:"databaseId"`
+	Name       string          `json:"name"`
+	Type       string          `json:"type"`
+	Config     json.RawMessage `json:"config"`
+	Position   int             `json:"position"`
+}
+
+type DatabaseContext struct {
+	ID             string                    `json:"id"`
+	Title          string                    `json:"title"`
+	HostDocumentID string                    `json:"hostDocumentId"`
+	Properties     []DatabasePropertySummary `json:"properties"`
+}
+
 type Document struct {
-	ID          string  `json:"id"`
-	WorkspaceID string  `json:"workspaceId"`
-	ParentID    *string `json:"parentId"`
-	IsRoot      bool    `json:"isRoot"`
-	Title       string  `json:"title"`
-	Icon        string  `json:"icon"`
-	ContentJSON string  `json:"contentJson"`
-	ContentText string  `json:"contentText"`
-	Position    int     `json:"position"`
-	DeletedAt   *string `json:"deletedAt,omitempty"`
-	CreatedAt   string  `json:"createdAt"`
-	UpdatedAt   string  `json:"updatedAt"`
+	ID              string           `json:"id"`
+	WorkspaceID     string           `json:"workspaceId"`
+	ParentID        *string          `json:"parentId"`
+	IsRoot          bool             `json:"isRoot"`
+	Title           string           `json:"title"`
+	Icon            string           `json:"icon"`
+	FullWidth       bool             `json:"fullWidth"`
+	DatabaseID      *string          `json:"databaseId,omitempty"`
+	Properties      map[string]any   `json:"properties,omitempty"`
+	DatabaseContext *DatabaseContext `json:"databaseContext,omitempty"`
+	ContentJSON     string           `json:"contentJson"`
+	ContentText     string           `json:"contentText"`
+	Position        int              `json:"position"`
+	DeletedAt       *string          `json:"deletedAt,omitempty"`
+	CreatedAt       string           `json:"createdAt"`
+	UpdatedAt       string           `json:"updatedAt"`
 }
 
 type TrashItem struct {
@@ -75,6 +96,8 @@ type CreateInput struct {
 type UpdateInput struct {
 	Title       *string
 	Icon        *string
+	FullWidth   *bool
+	Properties  map[string]any
 	ContentJSON *string
 	ContentText *string
 }
@@ -121,7 +144,7 @@ func (r *Repository) ListTree(ctx context.Context, ownerID, workspaceID string) 
 		ctx,
 		`SELECT id, workspace_id, parent_id, is_root, title, icon, position, updated_at
 		 FROM documents
-		 WHERE workspace_id = ? AND deleted_at IS NULL
+		 WHERE workspace_id = ? AND deleted_at IS NULL AND database_id IS NULL
 		 ORDER BY is_root DESC, parent_id ASC, position ASC, created_at ASC, id ASC`,
 		workspaceID,
 	)
@@ -158,6 +181,9 @@ func (r *Repository) Get(ctx context.Context, ownerID, workspaceID, docID string
 	}
 	if doc.DeletedAt != nil {
 		return Document{}, ErrNotFound
+	}
+	if err := attachDatabaseContext(ctx, r.db, &doc); err != nil {
+		return Document{}, err
 	}
 	return doc, nil
 }
@@ -213,7 +239,7 @@ func (r *Repository) CreateWithInput(ctx context.Context, ownerID, workspaceID s
 	var parentExists int
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT 1 FROM documents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
+		`SELECT 1 FROM documents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL AND database_id IS NULL`,
 		parentID, workspaceID,
 	).Scan(&parentExists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -225,7 +251,7 @@ func (r *Repository) CreateWithInput(ctx context.Context, ownerID, workspaceID s
 	var nextPos int
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COALESCE(MAX(position), -1) + 1 FROM documents WHERE workspace_id = ? AND parent_id = ? AND deleted_at IS NULL`,
+		`SELECT COALESCE(MAX(position), -1) + 1 FROM documents WHERE workspace_id = ? AND parent_id = ? AND deleted_at IS NULL AND database_id IS NULL`,
 		workspaceID, parentID,
 	).Scan(&nextPos); err != nil {
 		return Document{}, err
@@ -252,7 +278,7 @@ func (r *Repository) CreateWithInput(ctx context.Context, ownerID, workspaceID s
 }
 
 func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID string, input UpdateInput) (Document, error) {
-	if input.Title == nil && input.Icon == nil && input.ContentJSON == nil && input.ContentText == nil {
+	if input.Title == nil && input.Icon == nil && input.FullWidth == nil && input.Properties == nil && input.ContentJSON == nil && input.ContentText == nil {
 		return Document{}, ErrInvalidInput
 	}
 
@@ -295,6 +321,36 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID str
 		icon = trimmed
 	}
 
+	fullWidth := current.FullWidth
+	if input.FullWidth != nil {
+		fullWidth = *input.FullWidth
+	}
+	fullWidthInt := 0
+	if fullWidth {
+		fullWidthInt = 1
+	}
+
+	propsMap := make(map[string]any, len(current.Properties))
+	for k, v := range current.Properties {
+		propsMap[k] = v
+	}
+	if input.Properties != nil {
+		if current.DatabaseID == nil {
+			return Document{}, fmt.Errorf("%w: properties are only supported on database rows", ErrInvalidInput)
+		}
+		for k, v := range input.Properties {
+			if v == nil {
+				delete(propsMap, k)
+			} else {
+				propsMap[k] = v
+			}
+		}
+	}
+	propsJSONBytes, err := json.Marshal(propsMap)
+	if err != nil {
+		return Document{}, fmt.Errorf("encode properties: %w", err)
+	}
+
 	contentJSON := current.ContentJSON
 	contentText := current.ContentText
 	if input.ContentJSON != nil {
@@ -314,15 +370,18 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID str
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE documents
-		 SET title = ?, icon = ?, content_json = ?, content_text = ?, updated_at = CURRENT_TIMESTAMP
+		 SET title = ?, icon = ?, full_width = ?, properties_json = ?, content_json = ?, content_text = ?, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND workspace_id = ?`,
-		title, icon, contentJSON, contentText, docID, workspaceID,
+		title, icon, fullWidthInt, string(propsJSONBytes), contentJSON, contentText, docID, workspaceID,
 	); err != nil {
 		return Document{}, fmt.Errorf("update document: %w", err)
 	}
 
 	updated, err := loadDocument(ctx, tx, workspaceID, docID)
 	if err != nil {
+		return Document{}, err
+	}
+	if err := attachDatabaseContext(ctx, tx, &updated); err != nil {
 		return Document{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -407,6 +466,9 @@ func (r *Repository) Move(ctx context.Context, ownerID, workspaceID, docID, newP
 	if doc.IsRoot {
 		return ErrRootImmutable
 	}
+	if doc.DatabaseID != nil {
+		return fmt.Errorf("%w: database rows cannot be moved in the page tree", ErrInvalidInput)
+	}
 	if doc.DeletedAt != nil {
 		return ErrInTrash
 	}
@@ -418,7 +480,7 @@ func (r *Repository) Move(ctx context.Context, ownerID, workspaceID, docID, newP
 	var parentExists int
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT 1 FROM documents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
+		`SELECT 1 FROM documents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL AND database_id IS NULL`,
 		newParentID, workspaceID,
 	).Scan(&parentExists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -546,6 +608,21 @@ func (r *Repository) Delete(ctx context.Context, ownerID, workspaceID, docID str
 		return fmt.Errorf("soft delete subtree: %w", err)
 	}
 
+	// Soft-delete any databases anchored to trashed documents.
+	if _, err := tx.ExecContext(
+		ctx,
+		`WITH RECURSIVE subtree(id) AS (
+			SELECT id FROM documents WHERE id = ? AND workspace_id = ?
+			UNION ALL
+			SELECT d.id FROM documents d JOIN subtree s ON d.parent_id = s.id WHERE d.workspace_id = ?
+		)
+		UPDATE databases SET deleted_at = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE workspace_id = ? AND document_id IN (SELECT id FROM subtree) AND deleted_at IS NULL`,
+		docID, workspaceID, workspaceID, now, workspaceID,
+	); err != nil {
+		return fmt.Errorf("soft delete subtree databases: %w", err)
+	}
+
 	// Remove trashed subtree from FTS5 so trashed pages do not show up in quick search.
 	if _, err := tx.ExecContext(
 		ctx,
@@ -560,7 +637,21 @@ func (r *Repository) Delete(ctx context.Context, ownerID, workspaceID, docID str
 		return fmt.Errorf("remove trashed subtree from fts: %w", err)
 	}
 
-	if doc.ParentID != nil {
+	if doc.DatabaseID != nil {
+		remaining, err := listActiveDatabaseRowIDsExcluding(ctx, tx, workspaceID, *doc.DatabaseID, "")
+		if err != nil {
+			return err
+		}
+		for idx, id := range remaining {
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE documents SET position = ? WHERE id = ? AND workspace_id = ?`,
+				idx, id, workspaceID,
+			); err != nil {
+				return fmt.Errorf("reindex remaining database rows: %w", err)
+			}
+		}
+	} else if doc.ParentID != nil {
 		remaining, err := listActiveSiblingIDsExcluding(ctx, tx, workspaceID, *doc.ParentID, "")
 		if err != nil {
 			return err
@@ -661,13 +752,30 @@ func (r *Repository) Restore(ctx context.Context, ownerID, workspaceID, docID st
 		return doc, nil
 	}
 
-	// Determine active target parent (original parent if active, else workspace root).
+	// Determine active target parent & database linkage.
 	targetParentID := ""
-	if doc.ParentID != nil {
+	keepDatabaseID := false
+	if doc.DatabaseID != nil {
+		var hostDocID string
+		err := tx.QueryRowContext(
+			ctx,
+			`SELECT db.document_id
+			 FROM databases db
+			 JOIN documents host ON host.id = db.document_id AND host.workspace_id = db.workspace_id
+			 WHERE db.id = ? AND db.workspace_id = ? AND db.deleted_at IS NULL AND host.deleted_at IS NULL`,
+			*doc.DatabaseID, workspaceID,
+		).Scan(&hostDocID)
+		if err == nil {
+			targetParentID = hostDocID
+			keepDatabaseID = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return Document{}, err
+		}
+	} else if doc.ParentID != nil {
 		var activeParent int
 		err := tx.QueryRowContext(
 			ctx,
-			`SELECT 1 FROM documents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
+			`SELECT 1 FROM documents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL AND database_id IS NULL`,
 			*doc.ParentID, workspaceID,
 		).Scan(&activeParent)
 		if err == nil {
@@ -687,12 +795,22 @@ func (r *Repository) Restore(ctx context.Context, ownerID, workspaceID, docID st
 	}
 
 	var nextPos int
-	if err := tx.QueryRowContext(
-		ctx,
-		`SELECT COALESCE(MAX(position), -1) + 1 FROM documents WHERE workspace_id = ? AND parent_id = ? AND deleted_at IS NULL`,
-		workspaceID, targetParentID,
-	).Scan(&nextPos); err != nil {
-		return Document{}, err
+	if keepDatabaseID {
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COALESCE(MAX(position), -1) + 1 FROM documents WHERE workspace_id = ? AND database_id = ? AND deleted_at IS NULL`,
+			workspaceID, *doc.DatabaseID,
+		).Scan(&nextPos); err != nil {
+			return Document{}, err
+		}
+	} else {
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT COALESCE(MAX(position), -1) + 1 FROM documents WHERE workspace_id = ? AND parent_id = ? AND deleted_at IS NULL AND database_id IS NULL`,
+			workspaceID, targetParentID,
+		).Scan(&nextPos); err != nil {
+			return Document{}, err
+		}
 	}
 
 	// Restore doc and its entire trashed subtree.
@@ -709,12 +827,37 @@ func (r *Repository) Restore(ctx context.Context, ownerID, workspaceID, docID st
 		return Document{}, fmt.Errorf("restore subtree: %w", err)
 	}
 
+	// Restore any databases anchored to documents in the restored subtree.
 	if _, err := tx.ExecContext(
 		ctx,
-		`UPDATE documents SET parent_id = ?, position = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND workspace_id = ?`,
-		targetParentID, nextPos, docID, workspaceID,
+		`WITH RECURSIVE subtree(id) AS (
+			SELECT id FROM documents WHERE id = ? AND workspace_id = ?
+			UNION ALL
+			SELECT d.id FROM documents d JOIN subtree s ON d.parent_id = s.id WHERE d.workspace_id = ?
+		)
+		UPDATE databases SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE workspace_id = ? AND document_id IN (SELECT id FROM subtree)`,
+		docID, workspaceID, workspaceID, workspaceID,
 	); err != nil {
-		return Document{}, fmt.Errorf("reparent restored document: %w", err)
+		return Document{}, fmt.Errorf("restore subtree databases: %w", err)
+	}
+
+	if doc.DatabaseID != nil && !keepDatabaseID {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE documents SET parent_id = ?, position = ?, database_id = NULL, properties_json = '{}', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND workspace_id = ?`,
+			targetParentID, nextPos, docID, workspaceID,
+		); err != nil {
+			return Document{}, fmt.Errorf("detach orphaned restored row: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE documents SET parent_id = ?, position = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND workspace_id = ?`,
+			targetParentID, nextPos, docID, workspaceID,
+		); err != nil {
+			return Document{}, fmt.Errorf("reparent restored document: %w", err)
+		}
 	}
 
 	// Re-index restored subtree in FTS5.
@@ -746,6 +889,9 @@ func (r *Repository) Restore(ctx context.Context, ownerID, workspaceID, docID st
 
 	restored, err := loadDocument(ctx, tx, workspaceID, docID)
 	if err != nil {
+		return Document{}, err
+	}
+	if err := attachDatabaseContext(ctx, tx, &restored); err != nil {
 		return Document{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -828,6 +974,13 @@ func (r *Repository) EmptyTrash(ctx context.Context, ownerID, workspaceID string
 	); err != nil {
 		return fmt.Errorf("empty trash: %w", err)
 	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM databases WHERE workspace_id = ? AND deleted_at IS NOT NULL`,
+		workspaceID,
+	); err != nil {
+		return fmt.Errorf("empty trash databases: %w", err)
+	}
 
 	return tx.Commit()
 }
@@ -869,6 +1022,13 @@ func (r *Repository) PurgeExpiredBefore(ctx context.Context, cutoff time.Time) (
 	if err != nil {
 		return 0, err
 	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM databases WHERE deleted_at IS NOT NULL AND deleted_at <= ?`,
+		cutoffStr,
+	); err != nil {
+		return 0, fmt.Errorf("purge expired databases: %w", err)
+	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -906,6 +1066,13 @@ func (r *Repository) purgeExpiredWorkspace(ctx context.Context, workspaceID stri
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return 0, err
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM databases WHERE workspace_id = ? AND deleted_at IS NOT NULL AND deleted_at <= ?`,
+		workspaceID, cutoffStr,
+	); err != nil {
+		return 0, fmt.Errorf("purge workspace expired databases: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -956,20 +1123,28 @@ func (r *Repository) Search(ctx context.Context, ownerID, workspaceID, rawQuery 
 	return results, rows.Err()
 }
 
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 func loadDocument(ctx context.Context, q queryRower, workspaceID, docID string) (Document, error) {
 	var doc Document
 	var parentID sql.NullString
+	var databaseID sql.NullString
+	var propsJSON string
 	var deletedAt sql.NullString
 	var isRoot int
+	var fullWidth int
 	err := q.QueryRowContext(
 		ctx,
-		`SELECT id, workspace_id, parent_id, is_root, title, icon, content_json, content_text, position, deleted_at, created_at, updated_at
+		`SELECT id, workspace_id, parent_id, is_root, title, icon, full_width, database_id, properties_json, content_json, content_text, position, deleted_at, created_at, updated_at
 		 FROM documents
 		 WHERE id = ? AND workspace_id = ?`,
 		docID, workspaceID,
 	).Scan(
 		&doc.ID, &doc.WorkspaceID, &parentID, &isRoot,
-		&doc.Title, &doc.Icon, &doc.ContentJSON, &doc.ContentText,
+		&doc.Title, &doc.Icon, &fullWidth, &databaseID, &propsJSON, &doc.ContentJSON, &doc.ContentText,
 		&doc.Position, &deletedAt, &doc.CreatedAt, &doc.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -982,24 +1157,109 @@ func loadDocument(ctx context.Context, q queryRower, workspaceID, docID string) 
 		v := parentID.String
 		doc.ParentID = &v
 	}
+	if databaseID.Valid {
+		v := databaseID.String
+		doc.DatabaseID = &v
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(propsJSON), &parsed); err == nil && parsed != nil {
+			doc.Properties = parsed
+		} else {
+			doc.Properties = map[string]any{}
+		}
+	}
 	if deletedAt.Valid {
 		v := deletedAt.String
 		doc.DeletedAt = &v
 	}
 	doc.IsRoot = isRoot == 1
+	doc.FullWidth = fullWidth == 1
 	return doc, nil
+}
+
+func attachDatabaseContext(ctx context.Context, q querier, doc *Document) error {
+	if doc.DatabaseID == nil {
+		return nil
+	}
+	var dbCtx DatabaseContext
+	err := q.QueryRowContext(
+		ctx,
+		`SELECT id, title, document_id FROM databases WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
+		*doc.DatabaseID, doc.WorkspaceID,
+	).Scan(&dbCtx.ID, &dbCtx.Title, &dbCtx.HostDocumentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load document database context: %w", err)
+	}
+
+	rows, err := q.QueryContext(
+		ctx,
+		`SELECT id, database_id, name, type, config_json, position
+		 FROM database_properties
+		 WHERE database_id = ?
+		 ORDER BY position ASC, created_at ASC, id ASC`,
+		dbCtx.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("load database properties for document: %w", err)
+	}
+	defer rows.Close()
+
+	dbCtx.Properties = make([]DatabasePropertySummary, 0)
+	for rows.Next() {
+		var p DatabasePropertySummary
+		var cfg string
+		if err := rows.Scan(&p.ID, &p.DatabaseID, &p.Name, &p.Type, &cfg, &p.Position); err != nil {
+			return fmt.Errorf("scan database property summary: %w", err)
+		}
+		if strings.TrimSpace(cfg) == "" {
+			cfg = "{}"
+		}
+		p.Config = json.RawMessage(cfg)
+		dbCtx.Properties = append(dbCtx.Properties, p)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	doc.DatabaseContext = &dbCtx
+	return nil
 }
 
 func listActiveSiblingIDsExcluding(ctx context.Context, tx *sql.Tx, workspaceID, parentID, excludeID string) ([]string, error) {
 	rows, err := tx.QueryContext(
 		ctx,
 		`SELECT id FROM documents
-		 WHERE workspace_id = ? AND parent_id = ? AND id != ? AND deleted_at IS NULL
+		 WHERE workspace_id = ? AND parent_id = ? AND id != ? AND deleted_at IS NULL AND database_id IS NULL
 		 ORDER BY position ASC, created_at ASC, id ASC`,
 		workspaceID, parentID, excludeID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list siblings: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func listActiveDatabaseRowIDsExcluding(ctx context.Context, tx *sql.Tx, workspaceID, databaseID, excludeID string) ([]string, error) {
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT id FROM documents
+		 WHERE workspace_id = ? AND database_id = ? AND id != ? AND deleted_at IS NULL
+		 ORDER BY position ASC, created_at ASC, id ASC`,
+		workspaceID, databaseID, excludeID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list database rows: %w", err)
 	}
 	defer rows.Close()
 

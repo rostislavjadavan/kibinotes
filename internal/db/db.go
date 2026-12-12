@@ -145,6 +145,67 @@ CREATE TABLE api_key_workspaces (
 );
 CREATE INDEX idx_api_key_workspaces_workspace_id ON api_key_workspaces(workspace_id);
 `},
+	{6, "add_databases", `
+CREATE TABLE databases (
+    id           TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    document_id  TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    title        TEXT NOT NULL DEFAULT 'Untitled database',
+    deleted_at   TEXT,
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_databases_workspace_doc ON databases(workspace_id, document_id);
+
+CREATE TABLE database_properties (
+    id          TEXT PRIMARY KEY,
+    database_id TEXT NOT NULL REFERENCES databases(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    type        TEXT NOT NULL CHECK (type IN ('text', 'number', 'checkbox', 'select', 'multi_select', 'date', 'url')),
+    config_json TEXT NOT NULL DEFAULT '{}',
+    position    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_database_properties_db_pos ON database_properties(database_id, position);
+
+CREATE TABLE database_views (
+    id          TEXT PRIMARY KEY,
+    database_id TEXT NOT NULL REFERENCES databases(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    type        TEXT NOT NULL CHECK (type IN ('table', 'list', 'board', 'gallery')),
+    config_json TEXT NOT NULL DEFAULT '{}',
+    position    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_database_views_db_pos ON database_views(database_id, position);
+
+ALTER TABLE documents ADD COLUMN full_width INTEGER NOT NULL DEFAULT 0 CHECK (full_width IN (0, 1));
+ALTER TABLE documents ADD COLUMN database_id TEXT REFERENCES databases(id) ON DELETE SET NULL;
+ALTER TABLE documents ADD COLUMN properties_json TEXT NOT NULL DEFAULT '{}';
+CREATE INDEX idx_documents_database_pos ON documents(database_id, position) WHERE database_id IS NOT NULL;
+`},
+	{7, "database_show_title_and_drop_gallery", `
+ALTER TABLE databases ADD COLUMN show_title INTEGER NOT NULL DEFAULT 1 CHECK (show_title IN (0, 1));
+
+CREATE TABLE database_views_new (
+    id          TEXT PRIMARY KEY,
+    database_id TEXT NOT NULL REFERENCES databases(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    type        TEXT NOT NULL CHECK (type IN ('table', 'list', 'board')),
+    config_json TEXT NOT NULL DEFAULT '{}',
+    position    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO database_views_new (id, database_id, name, type, config_json, position, created_at, updated_at)
+SELECT id, database_id, name, CASE WHEN type = 'gallery' THEN 'list' ELSE type END, config_json, position, created_at, updated_at
+FROM database_views;
+DROP TABLE database_views;
+ALTER TABLE database_views_new RENAME TO database_views;
+CREATE INDEX idx_database_views_db_pos ON database_views(database_id, position);
+`},
 }
 
 func Migrate(ctx context.Context, conn *sql.DB) error {

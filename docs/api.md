@@ -55,10 +55,10 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 
 | Method & Path | Request Body / Query | Response / Notes |
 |---|---|---|
-| `GET /api/workspaces/:workspaceId/documents` | — | `200` `{ documents: [{ id, workspaceId, parentId, isRoot, title, icon, position, updatedAt }] }` — active documents only, ordered for tree rendering |
+| `GET /api/workspaces/:workspaceId/documents` | — | `200` `{ documents: [{ id, workspaceId, parentId, isRoot, title, icon, position, updatedAt }] }` — active non-database documents (`database_id IS NULL`), ordered for tree rendering |
 | `POST /api/workspaces/:workspaceId/documents` | `{ parentId, title?, icon?, blocks?, contentJson?, contentText? }` | `201` Creates active child document appended under `parentId` (`400` if `parentId` missing/trashed or invalid blocks). Auto-assigns missing block IDs and auto-extracts `contentText` when omitted |
-| `GET /api/workspaces/:workspaceId/documents/:docId` | — | `200` Full active document including `contentJson`, `contentText`, `icon` (`404` if missing or in Trash) |
-| `PATCH /api/workspaces/:workspaceId/documents/:docId` | `{ title?, icon?, blocks?, contentJson?, contentText? }` | `200` Autosave / update (`400` if invalid blocks JSON, invalid icon, or in Trash). Auto-assigns missing block IDs and auto-extracts `contentText` when omitted |
+| `GET /api/workspaces/:workspaceId/documents/:docId` | — | `200` Full active document including `fullWidth`, `contentJson`, `contentText`, `icon`, plus `databaseId`, `properties`, and `databaseContext` when the page is a database row (`404` if missing or in Trash) |
+| `PATCH /api/workspaces/:workspaceId/documents/:docId` | `{ title?, icon?, fullWidth?, properties?, blocks?, contentJson?, contentText? }` | `200` Autosave / update (`400` if invalid blocks JSON, invalid icon, setting `properties` on a non-database page, or in Trash). Auto-assigns missing block IDs and auto-extracts `contentText` when omitted |
 | `POST /api/workspaces/:workspaceId/documents/:docId/blocks` | `{ action, blocks?, block?, blockId?, parentBlockId?, placement? }` | `200` Surgical block edit (`action`: `append`, `insert` with `placement` `before`/`after`/`inside`, `update`, `delete`). Preserves untouched blocks and custom elements; auto-updates `contentText` and FTS5 (`404` if `blockId` not found) |
 | `POST /api/workspaces/:workspaceId/documents/:docId/move` | `{ parentId, position }` | `204` Transactional reparent/reorder (`400` on root doc, trashed doc, or cycle into self/descendant) |
 | `DELETE /api/workspaces/:workspaceId/documents/:docId` | — | `204` Soft-deletes non-root document and active subtree into Trash & removes from FTS5 (`400` if `is_root = 1`) |
@@ -74,6 +74,26 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 | `POST /api/workspaces/:workspaceId/trash/:docId/restore` | — | `200` Restores document and trashed descendants (reparenting to workspace root if original parent is trashed) and re-indexes FTS5 |
 | `DELETE /api/workspaces/:workspaceId/trash/:docId` | — | `204` Permanently deletes trashed document and its subtree |
 | `DELETE /api/workspaces/:workspaceId/trash` | — | `204` Permanently empties all trashed documents in the workspace |
+
+---
+
+## Inline Databases
+
+| Method & Path | Request Body | Response / Notes |
+|---|---|---|
+| `POST /api/workspaces/:workspaceId/databases` | `{ documentId, title?, initialViewType? }` | `201` Creates inline database anchored to `documentId` with starter `Status`/`Tags` properties and initial view (`table`, `list`, or `board`); returns `{ database, properties, views, rows }` |
+| `GET /api/workspaces/:workspaceId/databases/:databaseId` | — | `200` `{ database, properties, views, rows }` (`404` if missing or trashed) |
+| `PATCH /api/workspaces/:workspaceId/databases/:databaseId` | `{ title?, showTitle? }` | `200` Updates database title and/or header title visibility |
+| `DELETE /api/workspaces/:workspaceId/databases/:databaseId` | — | `204` Soft-deletes the database and moves all its active rows to Trash (removing them from FTS5) |
+| `POST /api/workspaces/:workspaceId/databases/:databaseId/properties` | `{ name, type, config? }` | `201` Adds typed property (`text`, `number`, `checkbox`, `select`, `multi_select`, `date`, `url`) and adds it to existing views' visible properties |
+| `PATCH /api/workspaces/:workspaceId/databases/:databaseId/properties/:propertyId` | `{ name?, type?, config? }` | `200` Updates property name, type, or option config |
+| `DELETE /api/workspaces/:workspaceId/databases/:databaseId/properties/:propertyId` | — | `204` Deletes property and re-indexes remaining positions |
+| `POST /api/workspaces/:workspaceId/databases/:databaseId/properties/reorder` | `{ propertyIds }` | `204` Transactionally reorders database properties |
+| `POST /api/workspaces/:workspaceId/databases/:databaseId/views` | `{ name?, type, config? }` | `201` Creates a saved view (`table`, `list`, `board`) |
+| `PATCH /api/workspaces/:workspaceId/databases/:databaseId/views/:viewId` | `{ name?, type?, config? }` | `200` Updates view name, layout, or filters/sorts/visibility/grouping config |
+| `DELETE /api/workspaces/:workspaceId/databases/:databaseId/views/:viewId` | — | `204` Deletes a view (`400` if last remaining view) |
+| `POST /api/workspaces/:workspaceId/databases/:databaseId/rows` | `{ title?, icon?, properties? }` | `201` Creates a new database row document (`parent_id = host_document_id`, `database_id = databaseId`) |
+| `PATCH /api/workspaces/:workspaceId/databases/:databaseId/rows/:rowId` | `{ title?, icon?, properties?, position? }` | `200` Updates row title/icon/properties and optionally reorders within the database transactionally |
 
 ---
 

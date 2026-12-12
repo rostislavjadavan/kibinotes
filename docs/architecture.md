@@ -33,9 +33,10 @@ Bootstrapped from `../mosaic-stack-starter`, kibinotes keeps a self-contained si
   - `internal/apikeys` — Scoped personal API/MCP key management (`kbn_...` generation, SHA-256 hashing, service scope, read/write permission, workspace scoping with `allWorkspaces` future coverage, `last_used_at` tracking).
   - `internal/blocks` — Canonical BlockNote `Block[]` JSON Schema (`kibinotes://schema/blocks`), block validation & UUID normalization, server-side plain-text extraction for FTS5, and surgical block mutations (`append`, `insert`, `update`, `delete`).
   - `internal/workspaces` — Owner-scoped workspace CRUD, transactional root-doc creation, icon/color validation, and last-workspace delete guard.
-  - `internal/documents` — Owner-scoped document CRUD, surgical block mutations, tree listing, transactional move/reorder with recursive-CTE cycle detection, soft-delete into Trash, restore (with safe root fallback reparenting), permanent delete, empty Trash, 30-day purge, and FTS5 search.
+  - `internal/documents` — Owner-scoped document CRUD, per-page `full_width` persistence, database row property/context attachment, surgical block mutations, tree listing (excluding `database_id IS NOT NULL` rows), transactional move/reorder with recursive-CTE cycle detection, soft-delete into Trash, restore (with safe root fallback & orphaned row detachment), permanent delete, empty Trash, 30-day purge, and FTS5 search.
+  - `internal/databases` — Owner-scoped inline database CRUD (including `show_title` visibility toggle), typed property schema & reordering (`text`, `number`, `checkbox`, `select`, `multi_select`, `date`, `url`), multi-view configuration (`table`, `list`, `board`) with last-view delete guard, and transactional row creation/property updates/reordering.
   - `internal/mcp` — Streamable HTTP MCP server (`POST /mcp`) exposing the block JSON Schema resource and workspace/document/block tools scoped by Bearer key permissions.
-  - `internal/server` — Echo router, dual session/Bearer auth & scoping middleware, domain-split HTTP handlers (`auth.go`, `keys.go`, `workspaces.go`, `documents.go`), `/mcp` mount, embedded SPA delivery, and Vite dev proxy (`frontend.go`).
+  - `internal/server` — Echo router, dual session/Bearer auth & scoping middleware, domain-split HTTP handlers (`auth.go`, `keys.go`, `workspaces.go`, `documents.go`, `databases.go`), `/mcp` mount, embedded SPA delivery, and Vite dev proxy (`frontend.go`).
 
 ---
 

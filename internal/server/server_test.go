@@ -11,6 +11,7 @@ import (
 
 	"kibinotes/internal/apikeys"
 	"kibinotes/internal/auth"
+	"kibinotes/internal/databases"
 	"kibinotes/internal/db"
 	"kibinotes/internal/documents"
 	"kibinotes/internal/server"
@@ -31,6 +32,7 @@ func newTestServer(t *testing.T) http.Handler {
 		auth.NewService(conn),
 		workspaces.NewRepository(conn),
 		documents.NewRepository(conn),
+		databases.NewRepository(conn),
 		apikeys.NewRepository(conn),
 		server.Options{},
 	)
@@ -433,6 +435,7 @@ func TestDisableSignupBlocksRegistrationButAllowsLogin(t *testing.T) {
 		authSvc,
 		workspaces.NewRepository(conn),
 		documents.NewRepository(conn),
+		databases.NewRepository(conn),
 		apikeys.NewRepository(conn),
 		server.Options{DisableSignup: true},
 	).Handler()
@@ -585,5 +588,113 @@ func TestUpdatePasswordAPI(t *testing.T) {
 	}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected new password accepted on login, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDatabasesHTTPFlow(t *testing.T) {
+	h := newTestServer(t)
+
+	rec := doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "dbowner",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("signup: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	var signupResp struct {
+		DefaultWorkspaceID string `json:"defaultWorkspaceId"`
+		DefaultDocumentID  string `json:"defaultDocumentId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &signupResp)
+	wsID := signupResp.DefaultWorkspaceID
+	rootDocID := signupResp.DefaultDocumentID
+
+	// Create a database on the root doc.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/databases", map[string]any{
+		"documentId":      rootDocID,
+		"title":           "Tasks",
+		"initialViewType": "table",
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create database: %d %s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Database struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"database"`
+		Properties []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Type string `json:"type"`
+		} `json:"properties"`
+		Views []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"views"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
+	dbID := detail.Database.ID
+	if dbID == "" || len(detail.Properties) != 2 || len(detail.Views) != 1 {
+		t.Fatalf("unexpected database detail: %s", rec.Body.String())
+	}
+
+	// Add a row.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/databases/"+dbID+"/rows", map[string]any{
+		"title": "First task",
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create row: %d %s", rec.Code, rec.Body.String())
+	}
+	var rowResp struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &rowResp)
+
+	// Open the row as a full document -> includes databaseContext.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+rowResp.ID, nil, cookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"databaseContext"`) {
+		t.Fatalf("expected databaseContext on row doc, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Toggle fullWidth on host page.
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+wsID+"/documents/"+rootDocID, map[string]any{
+		"fullWidth": true,
+	}, cookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"fullWidth":true`) {
+		t.Fatalf("expected fullWidth=true, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Toggle showTitle off via PATCH /databases/:databaseId.
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+wsID+"/databases/"+dbID, map[string]any{
+		"showTitle": false,
+	}, cookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"showTitle":false`) {
+		t.Fatalf("expected showTitle=false, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Cannot create unsupported gallery view -> 400.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/databases/"+dbID+"/views", map[string]any{
+		"type": "gallery",
+	}, cookies)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for gallery view, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Cannot delete the last remaining view -> 400.
+	rec = doJSON(t, h, http.MethodDelete, "/api/workspaces/"+wsID+"/databases/"+dbID+"/views/"+detail.Views[0].ID, nil, cookies)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting last view, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Soft-delete database -> 204, subsequent GET -> 404.
+	rec = doJSON(t, h, http.MethodDelete, "/api/workspaces/"+wsID+"/databases/"+dbID, nil, cookies)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting database, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/databases/"+dbID, nil, cookies)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after database delete, got %d", rec.Code)
 	}
 }

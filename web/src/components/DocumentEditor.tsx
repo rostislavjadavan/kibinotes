@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link2, ListTree, RectangleHorizontal, SmilePlus } from 'lucide-react'
+import {
+  Kanban,
+  Link2,
+  List,
+  ListTree,
+  RectangleHorizontal,
+  SmilePlus,
+  Table2,
+} from 'lucide-react'
 import { filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from '@blocknote/core'
+import { SideMenuExtension } from '@blocknote/core/extensions'
 import { en as coreEn } from '@blocknote/core/locales'
 import {
   getDefaultReactSlashMenuItems,
+  SideMenuController,
   SuggestionMenuController,
   useCreateBlockNote,
+  useExtensionState,
   type DefaultReactSuggestionItem,
 } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/shadcn'
@@ -15,7 +26,12 @@ import {
   locales as multiColumnLocales,
   multiColumnDropCursor,
 } from '@blocknote/xl-multi-column'
-import { api, type DocumentDetail, type DocumentTreeItem } from '@/api/client'
+import {
+  api,
+  type DatabaseViewType,
+  type DocumentDetail,
+  type DocumentTreeItem,
+} from '@/api/client'
 import { extractPlainText, kibinotesSchema, parseInitialBlocks } from '@/lib/blocks'
 import type { Theme } from '@/hooks/useTheme'
 import { DocumentIcon, hasCustomIcon, IconPicker } from '@/components/DocumentIcon'
@@ -24,8 +40,53 @@ import {
   PageLinkPickerModal,
   type PageLinkSelection,
 } from '@/components/PageLinkPickerModal'
+import { DocumentPropertiesBar } from '@/components/database/DocumentPropertiesBar'
+import { cn } from '@/lib/utils'
 
 export type SaveState = 'saved' | 'saving' | 'unsaved' | 'error'
+
+function getSideMenuCrossAxisOffset(block?: { type: string; props?: Record<string, unknown> }): number {
+  if (!block) return 0
+  if (block.type === 'heading') {
+    const level = Number(block.props?.level ?? 1)
+    if (level === 1) return 2
+    if (level === 2) return -1
+    if (level === 3) return -2
+    return -3
+  }
+  if (block.type === 'database') return 7
+  if (block.type === 'callout') return 10
+  if (block.type === 'codeBlock') return 8
+  if (block.type === 'table') return 4
+  return 0
+}
+
+function KibinotesSideMenuController() {
+  const block = useExtensionState(SideMenuExtension, {
+    selector: (state) => state?.block,
+  })
+  const crossAxis = getSideMenuCrossAxisOffset(
+    block as { type: string; props?: Record<string, unknown> } | undefined,
+  )
+
+  const floatingUIOptions = useMemo(
+    () => ({
+      useFloatingOptions: {
+        middleware: [
+          {
+            name: 'kibinotesSideMenuOffset',
+            fn({ y }: { x: number; y: number }) {
+              return { y: y + crossAxis }
+            },
+          },
+        ],
+      },
+    }),
+    [crossAxis],
+  )
+
+  return <SideMenuController floatingUIOptions={floatingUIOptions} />
+}
 
 interface DocumentEditorProps {
   workspaceId: string
@@ -39,6 +100,7 @@ interface DocumentEditorProps {
   onNavigateInternal: (path: string) => void
   onNavigateDoc: (docId: string) => void
   onCreateChild: (parentId: string) => void
+  onTrashChanged: () => void
 }
 
 export function DocumentEditor({
@@ -53,6 +115,7 @@ export function DocumentEditor({
   onNavigateInternal,
   onNavigateDoc,
   onCreateChild,
+  onTrashChanged,
 }: DocumentEditorProps) {
   const [title, setTitle] = useState(doc.title)
   const [icon, setIcon] = useState(doc.icon)
@@ -239,13 +302,44 @@ export function DocumentEditor({
 
   const pageLinkContextValue = useMemo(
     () => ({
+      workspaceId,
       currentDocId: doc.id,
+      isFullWidth: Boolean(doc.fullWidth),
       treeItems,
       treeById,
       onNavigateDoc,
       onCreateChild,
+      onTrashChanged,
     }),
-    [doc.id, treeItems, treeById, onNavigateDoc, onCreateChild],
+    [workspaceId, doc.id, doc.fullWidth, treeItems, treeById, onNavigateDoc, onCreateChild, onTrashChanged],
+  )
+
+  const insertInlineDatabase = useCallback(
+    async (initialViewType: DatabaseViewType, defaultTitle: string) => {
+      try {
+        const created = await api.databases.create(workspaceId, {
+          documentId: doc.id,
+          title: defaultTitle,
+          initialViewType,
+        })
+        insertOrUpdateBlockForSlashMenu(editor, {
+          type: 'database',
+          props: {
+            databaseId: created.database.id,
+          },
+        })
+        const blocks = editor.document
+        pendingRef.current = {
+          ...(pendingRef.current ?? {}),
+          contentJson: JSON.stringify(blocks),
+          contentText: extractPlainText(blocks),
+        }
+        void flushSave()
+      } catch {
+        // ignore transient creation error
+      }
+    },
+    [editor, workspaceId, doc.id, flushSave],
   )
 
   const getSlashMenuItems = useCallback(
@@ -257,7 +351,7 @@ export function DocumentEditor({
         subtext: 'Highlighted box with selectable background color',
         aliases: ['callout', 'box', 'card', 'highlight', 'note', 'panel', 'banner', 'bg'],
         group: 'Basic blocks',
-        icon: <RectangleHorizontal size={18} />,
+        icon: <RectangleHorizontal className="size-3.5" />,
         onItemClick: () => {
           insertOrUpdateBlockForSlashMenu(editor, {
             type: 'callout',
@@ -271,7 +365,7 @@ export function DocumentEditor({
         subtext: 'Insert an internal link with page icon or custom text',
         aliases: ['link', 'page', 'internal', 'mention', 'ref'],
         group: 'Navigation',
-        icon: <Link2 size={18} />,
+        icon: <Link2 className="size-3.5" />,
         onItemClick: () => {
           setPageLinkPickerOpen(true)
         },
@@ -281,7 +375,7 @@ export function DocumentEditor({
         subtext: 'Live list of subpages with optional source page & background',
         aliases: ['subpages', 'children', 'childpages', 'child', 'pages', 'index', 'toc'],
         group: 'Navigation',
-        icon: <ListTree size={18} />,
+        icon: <ListTree className="size-3.5" />,
         onItemClick: () => {
           insertOrUpdateBlockForSlashMenu(editor, {
             type: 'childPages',
@@ -293,12 +387,51 @@ export function DocumentEditor({
           })
         },
       }
+      const databaseTableItem: DefaultReactSuggestionItem = {
+        title: 'Database — Table',
+        subtext: 'Inline structured database starting in Table view',
+        aliases: ['database', 'db', 'table', 'grid', 'collection', 'inline'],
+        group: 'Database',
+        icon: <Table2 className="size-3.5" />,
+        onItemClick: () => {
+          void insertInlineDatabase('table', 'Untitled database')
+        },
+      }
+      const databaseBoardItem: DefaultReactSuggestionItem = {
+        title: 'Database — Board',
+        subtext: 'Inline Kanban board grouped by a Select property',
+        aliases: ['database', 'db', 'board', 'kanban', 'columns', 'status', 'tasks'],
+        group: 'Database',
+        icon: <Kanban className="size-3.5" />,
+        onItemClick: () => {
+          void insertInlineDatabase('board', 'Untitled board')
+        },
+      }
+      const databaseListItem: DefaultReactSuggestionItem = {
+        title: 'Database — List',
+        subtext: 'Inline database starting in compact List view',
+        aliases: ['database', 'db', 'list', 'items'],
+        group: 'Database',
+        icon: <List className="size-3.5" />,
+        onItemClick: () => {
+          void insertInlineDatabase('list', 'Untitled list')
+        },
+      }
       return filterSuggestionItems(
-        [...defaults, calloutItem, ...multiColumnItems, linkToPageItem, childPagesItem],
+        [
+          ...defaults,
+          calloutItem,
+          ...multiColumnItems,
+          databaseTableItem,
+          databaseBoardItem,
+          databaseListItem,
+          linkToPageItem,
+          childPagesItem,
+        ],
         query,
       )
     },
-    [editor],
+    [editor, insertInlineDatabase],
   )
 
   const handleInsertPageLink = (selection: PageLinkSelection) => {
@@ -320,7 +453,12 @@ export function DocumentEditor({
   const hasIcon = hasCustomIcon(icon)
 
   return (
-    <div className="mx-auto w-full max-w-[900px] px-6 pb-28 pt-10 sm:px-14 sm:pt-14 md:px-20 md:pt-16">
+    <div
+      className={cn(
+        'mx-auto w-full px-6 pb-28 pt-10 transition-[max-width] duration-150 sm:pt-14 md:pt-16',
+        doc.fullWidth ? 'max-w-full sm:px-10 md:px-14' : 'max-w-[900px] sm:px-14 md:px-20',
+      )}
+    >
       <div className="group/header mb-6">
         {hasIcon ? (
           <div className="mb-3">
@@ -331,7 +469,7 @@ export function DocumentEditor({
                 aria-label="Change document icon"
                 className="-ml-1.5 flex h-14 w-14 items-center justify-center rounded-xl transition-colors hover:bg-accent/80 cursor-pointer"
               >
-                <DocumentIcon icon={icon} className="h-11 w-11" />
+                <DocumentIcon icon={icon} className="size-10" />
               </button>
             </IconPicker>
           </div>
@@ -367,14 +505,25 @@ export function DocumentEditor({
           className="block w-full resize-none overflow-hidden bg-transparent text-[2rem] font-bold leading-[1.18] tracking-[-0.03em] text-foreground outline-none placeholder:text-muted-foreground/40 sm:text-[2.35rem]"
         />
       </div>
+      {doc.databaseContext && (
+        <DocumentPropertiesBar
+          workspaceId={workspaceId}
+          docId={doc.id}
+          databaseContext={doc.databaseContext}
+          initialValues={doc.properties ?? {}}
+          onNavigateDoc={onNavigateDoc}
+        />
+      )}
       <div ref={editorContainerRef} className="kibinotes-editor">
         <PageLinkContext.Provider value={pageLinkContextValue}>
           <BlockNoteView
             editor={editor}
             theme={theme}
             slashMenu={false}
+            sideMenu={false}
             onChange={handleEditorChange}
           >
+            <KibinotesSideMenuController />
             <SuggestionMenuController
               triggerCharacter="/"
               getItems={getSlashMenuItems}

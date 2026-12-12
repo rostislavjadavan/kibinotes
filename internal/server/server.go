@@ -8,6 +8,7 @@ import (
 
 	"kibinotes/internal/apikeys"
 	"kibinotes/internal/auth"
+	"kibinotes/internal/databases"
 	"kibinotes/internal/documents"
 	"kibinotes/internal/mcp"
 	"kibinotes/internal/workspaces"
@@ -32,6 +33,7 @@ type App struct {
 	auth          *auth.Service
 	workspaces    *workspaces.Repository
 	documents     *documents.Repository
+	databases     *databases.Repository
 	apiKeys       *apikeys.Repository
 	mcp           *mcp.Server
 	cookieSecure  bool
@@ -42,6 +44,7 @@ func New(
 	authSvc *auth.Service,
 	workspaceRepo *workspaces.Repository,
 	docRepo *documents.Repository,
+	dbRepo *databases.Repository,
 	apiKeysRepo *apikeys.Repository,
 	opts Options,
 ) *App {
@@ -60,6 +63,7 @@ func New(
 		auth:          authSvc,
 		workspaces:    workspaceRepo,
 		documents:     docRepo,
+		databases:     dbRepo,
 		apiKeys:       apiKeysRepo,
 		mcp:           mcp.NewServer(apiKeysRepo, workspaceRepo, docRepo),
 		cookieSecure:  opts.CookieSecure,
@@ -126,6 +130,20 @@ func (a *App) registerAPI() {
 	ws.POST("/trash/:docId/restore", a.handleRestoreDocument, a.requireWrite)
 	ws.DELETE("/trash/:docId", a.handlePermanentDeleteDocument, a.requireWrite)
 	ws.DELETE("/trash", a.handleEmptyTrash, a.requireWrite)
+
+	ws.POST("/databases", a.handleCreateDatabase, a.requireWrite)
+	ws.GET("/databases/:databaseId", a.handleGetDatabase)
+	ws.PATCH("/databases/:databaseId", a.handleUpdateDatabase, a.requireWrite)
+	ws.DELETE("/databases/:databaseId", a.handleDeleteDatabase, a.requireWrite)
+	ws.POST("/databases/:databaseId/properties", a.handleCreateDatabaseProperty, a.requireWrite)
+	ws.PATCH("/databases/:databaseId/properties/:propertyId", a.handleUpdateDatabaseProperty, a.requireWrite)
+	ws.DELETE("/databases/:databaseId/properties/:propertyId", a.handleDeleteDatabaseProperty, a.requireWrite)
+	ws.POST("/databases/:databaseId/properties/reorder", a.handleReorderDatabaseProperties, a.requireWrite)
+	ws.POST("/databases/:databaseId/views", a.handleCreateDatabaseView, a.requireWrite)
+	ws.PATCH("/databases/:databaseId/views/:viewId", a.handleUpdateDatabaseView, a.requireWrite)
+	ws.DELETE("/databases/:databaseId/views/:viewId", a.handleDeleteDatabaseView, a.requireWrite)
+	ws.POST("/databases/:databaseId/rows", a.handleCreateDatabaseRow, a.requireWrite)
+	ws.PATCH("/databases/:databaseId/rows/:rowId", a.handleUpdateDatabaseRow, a.requireWrite)
 }
 
 func (a *App) requireAuth(next echo.HandlerFunc) echo.HandlerFunc {

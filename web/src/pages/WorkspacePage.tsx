@@ -4,7 +4,10 @@ import {
   AlertCircle,
   Check,
   ChevronRight,
+  Database,
   Loader2,
+  Maximize2,
+  Minimize2,
   PanelLeft,
   PanelLeftClose,
   Plus,
@@ -89,6 +92,22 @@ export function WorkspacePage({
     const byId = new Map(treeItems.map((i) => [i.id, i]))
     const trail: DocumentTreeItem[] = []
     let current = byId.get(docId)
+
+    // Database rows are intentionally excluded from treeItems; walk up from activeDoc.parentId.
+    if (!current && activeDoc && activeDoc.id === docId) {
+      trail.push({
+        id: activeDoc.id,
+        workspaceId: activeDoc.workspaceId,
+        parentId: activeDoc.parentId,
+        isRoot: activeDoc.isRoot,
+        title: activeDoc.title,
+        icon: activeDoc.icon,
+        position: activeDoc.position,
+        updatedAt: activeDoc.updatedAt,
+      })
+      current = activeDoc.parentId ? byId.get(activeDoc.parentId) : undefined
+    }
+
     let guard = 0
     while (current && guard < 32) {
       trail.unshift(current)
@@ -96,7 +115,7 @@ export function WorkspacePage({
       guard++
     }
     return trail
-  }, [treeItems, docId])
+  }, [treeItems, docId, activeDoc])
 
   // Global Cmd/Ctrl+K shortcut for quick search.
   useEffect(() => {
@@ -158,8 +177,7 @@ export function WorkspacePage({
     loadTree(workspaceId)
       .then((items) => {
         if (cancelled) return
-        const curDocId = docIdRef.current
-        if (curDocId && !items.some((i) => i.id === curDocId)) {
+        if (!docIdRef.current) {
           const root = items.find((i) => i.isRoot)
           if (root) {
             navigateRef.current(`/w/${workspaceId}/d/${root.id}`, { replace: true })
@@ -352,6 +370,7 @@ export function WorkspacePage({
     setTreeItems((prev) =>
       prev.map((item) => (item.id === updatedDocId ? { ...item, title } : item)),
     )
+    setActiveDoc((prev) => (prev && prev.id === updatedDocId ? { ...prev, title } : prev))
   }, [])
 
   const handleIconLiveChange = useCallback((updatedDocId: string, icon: string) => {
@@ -360,6 +379,29 @@ export function WorkspacePage({
     )
     setActiveDoc((prev) => (prev && prev.id === updatedDocId ? { ...prev, icon } : prev))
   }, [])
+
+  const handleToggleFullWidth = useCallback(async () => {
+    if (!workspaceId || !activeDoc) return
+    const next = !activeDoc.fullWidth
+    setActiveDoc((prev) => (prev && prev.id === activeDoc.id ? { ...prev, fullWidth: next } : prev))
+    try {
+      await api.documents.update(workspaceId, activeDoc.id, { fullWidth: next })
+    } catch {
+      setActiveDoc((prev) =>
+        prev && prev.id === activeDoc.id ? { ...prev, fullWidth: !next } : prev,
+      )
+    }
+  }, [workspaceId, activeDoc])
+
+  const handleRefreshTrashCount = useCallback(async () => {
+    if (!workspaceId) return
+    try {
+      const res = await api.trash.list(workspaceId)
+      setTrashCount(res.documents.length)
+    } catch {
+      // ignore non-critical badge refresh error
+    }
+  }, [workspaceId])
 
   const handleSaveStateChange = useCallback((state: SaveState, retry?: () => void) => {
     setSaveState(state)
@@ -529,10 +571,33 @@ export function WorkspacePage({
             <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-0.5 text-[13px]">
               {breadcrumbs.map((crumb, idx) => {
                 const isLast = idx === breadcrumbs.length - 1
+                const showDbCrumbBefore =
+                  isLast &&
+                  activeDoc?.id === crumb.id &&
+                  Boolean(activeDoc.databaseContext)
                 return (
                   <div key={crumb.id} className="flex min-w-0 items-center gap-0.5">
                     {idx > 0 && (
                       <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/45" />
+                    )}
+                    {showDbCrumbBefore && activeDoc?.databaseContext && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            workspaceId &&
+                            void navigateToDoc(workspaceId, activeDoc.databaseContext!.hostDocumentId)
+                          }
+                          title="Back to database"
+                          className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground cursor-pointer"
+                        >
+                          <Database className="h-3 w-3 shrink-0" />
+                          <span className="max-w-[140px] truncate">
+                            {activeDoc.databaseContext.title || 'Database'}
+                          </span>
+                        </button>
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/45" />
+                      </>
                     )}
                     {isLast ? (
                       <span className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 font-medium text-foreground/90">
@@ -562,6 +627,30 @@ export function WorkspacePage({
           </div>
 
           <div className="flex shrink-0 items-center gap-2 text-[12px] text-muted-foreground/70">
+            {activeDoc && (
+              <button
+                type="button"
+                onClick={() => void handleToggleFullWidth()}
+                title={activeDoc.fullWidth ? 'Switch to standard width' : 'Expand to full width'}
+                aria-label={activeDoc.fullWidth ? 'Switch to standard width' : 'Expand to full width'}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] transition-colors hover:bg-accent/70 hover:text-foreground cursor-pointer',
+                  activeDoc.fullWidth ? 'bg-accent/60 text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                {activeDoc.fullWidth ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Full width</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Full width</span>
+                  </>
+                )}
+              </button>
+            )}
             {saveState === 'saving' && (
               <span className="flex items-center gap-1.5">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -626,6 +715,9 @@ export function WorkspacePage({
               }}
               onCreateChild={(parentId) => {
                 void handleCreateChild(parentId)
+              }}
+              onTrashChanged={() => {
+                void handleRefreshTrashCount()
               }}
             />
           ) : (

@@ -9,19 +9,25 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 export interface PageLinkContextValue {
+  workspaceId: string
   currentDocId: string
+  isFullWidth: boolean
   treeItems: DocumentTreeItem[]
   treeById: Map<string, DocumentTreeItem>
   onNavigateDoc: (docId: string) => void
   onCreateChild: (parentId: string) => void
+  onTrashChanged: () => void
 }
 
 export const PageLinkContext = createContext<PageLinkContextValue>({
+  workspaceId: '',
   currentDocId: '',
+  isFullWidth: false,
   treeItems: [],
   treeById: new Map(),
   onNavigateDoc: () => {},
   onCreateChild: () => {},
+  onTrashChanged: () => {},
 })
 
 export const PageLinkInline = createReactInlineContentSpec(
