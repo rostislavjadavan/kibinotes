@@ -68,6 +68,12 @@ func TestAPIFullFlowAndAuthBoundaries(t *testing.T) {
 		t.Fatalf("expected 200 on health, got %d", rec.Code)
 	}
 
+	// Agent skill guide endpoint is public and serves Markdown with YAML frontmatter.
+	rec = doJSON(t, h, http.MethodGet, "/skill.md", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/markdown") || !strings.Contains(rec.Body.String(), "name: kibinotes") {
+		t.Fatalf("expected 200 text/markdown on /skill.md, got %d ct=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+
 	// Auth config is public and reports allowSignup: true by default.
 	rec = doJSON(t, h, http.MethodGet, "/api/auth/config", nil, nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"allowSignup":true`) {

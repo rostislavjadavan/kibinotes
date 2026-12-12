@@ -12,6 +12,7 @@ import (
 	"kibinotes/internal/documents"
 	"kibinotes/internal/mcp"
 	"kibinotes/internal/workspaces"
+	"kibinotes/skills"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -89,6 +90,10 @@ func (a *App) registerMCP() {
 }
 
 func (a *App) registerAPI() {
+	a.echo.GET("/skill.md", func(c echo.Context) error {
+		return c.Blob(http.StatusOK, "text/markdown; charset=utf-8", []byte(skills.KibinotesSkill))
+	})
+
 	api := a.echo.Group("/api")
 	api.GET("/health", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})

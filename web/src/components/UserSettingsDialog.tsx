@@ -107,6 +107,7 @@ export function UserSettingsDialog({
   const mcpUrl = `${origin}/mcp`
   const apiUrl = `${origin}/api`
   const schemaUrl = `${origin}/api/schema/blocks`
+  const skillUrl = `${origin}/skill.md`
 
   const workspaceNameMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -643,6 +644,13 @@ export function UserSettingsDialog({
                     badge: 'JSON Schema',
                     badgeClass: 'bg-muted text-muted-foreground',
                     url: schemaUrl,
+                  },
+                  {
+                    id: 'skill-url',
+                    label: 'Agent Skill URL',
+                    badge: 'SKILL.md',
+                    badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
+                    url: skillUrl,
                   },
                 ] as const
               ).map((ep) => (

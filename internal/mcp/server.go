@@ -15,11 +15,13 @@ import (
 	"kibinotes/internal/databases"
 	"kibinotes/internal/documents"
 	"kibinotes/internal/workspaces"
+	"kibinotes/skills"
 )
 
 const (
 	defaultProtocolVersion = "2025-03-26"
 	blockSchemaURI         = "kibinotes://schema/blocks"
+	agentGuideURI          = "kibinotes://guide"
 )
 
 var supportedProtocolVersions = map[string]bool{
@@ -220,7 +222,7 @@ func (s *Server) handleRPC(ctx context.Context, authCtx apikeys.AuthContext, req
 					"name":    "kibinotes",
 					"version": "1.0.0",
 				},
-				"instructions": "kibinotes stores document content as canonical BlockNote Block[] JSON arrays so built-in blocks and custom elements (such as pageLink pills and inline database blocks) are preserved losslessly. Call get_block_schema (or read kibinotes://schema/blocks) before creating or editing blocks. Prefer mutate_blocks for surgical block-level edits on existing documents. For structured collections, use list_databases / get_database to inspect properties (including select option ids), views, and rows, and use create_database / create_database_row / update_database_row (or get_document / mutate_blocks on a row's id) to manage items.",
+				"instructions": "kibinotes stores workspaces, page trees, BlockNote Block[] JSON documents, and inline databases. Call get_guide (or read kibinotes://guide) on first use for the full mental model, invariants, and workflows. Call get_block_schema (or read kibinotes://schema/blocks) before writing complex blocks, and prefer mutate_blocks for surgical edits.",
 			},
 		}
 
@@ -230,6 +232,12 @@ func (s *Server) handleRPC(ctx context.Context, authCtx apikeys.AuthContext, req
 			ID:      req.ID,
 			Result: map[string]any{
 				"resources": []map[string]any{
+					{
+						"uri":         agentGuideURI,
+						"name":        "kibinotes Agent Guide (SKILL.md)",
+						"description": "How kibinotes is organized (workspaces, page trees, BlockNote blocks, inline databases, Trash/FTS5) and recommended MCP/API workflows.",
+						"mimeType":    "text/markdown",
+					},
 					{
 						"uri":         blockSchemaURI,
 						"name":        "kibinotes BlockNote Block[] JSON Schema",
@@ -244,26 +252,49 @@ func (s *Server) handleRPC(ctx context.Context, authCtx apikeys.AuthContext, req
 		var params struct {
 			URI string `json:"uri"`
 		}
-		if err := json.Unmarshal(req.Params, &params); err != nil || params.URI != blockSchemaURI {
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "invalid resources/read parameters"},
+			}
+		}
+		switch params.URI {
+		case agentGuideURI:
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: map[string]any{
+					"contents": []map[string]any{
+						{
+							"uri":      agentGuideURI,
+							"mimeType": "text/markdown",
+							"text":     skills.KibinotesSkill,
+						},
+					},
+				},
+			}
+		case blockSchemaURI:
+			schemaBytes, _ := json.MarshalIndent(blocks.SchemaDocument(), "", "  ")
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: map[string]any{
+					"contents": []map[string]any{
+						{
+							"uri":      blockSchemaURI,
+							"mimeType": "application/json",
+							"text":     string(schemaBytes),
+						},
+					},
+				},
+			}
+		default:
 			return &rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Error:   &rpcError{Code: -32602, Message: "unknown resource URI"},
 			}
-		}
-		schemaBytes, _ := json.MarshalIndent(blocks.SchemaDocument(), "", "  ")
-		return &rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"contents": []map[string]any{
-					{
-						"uri":      blockSchemaURI,
-						"mimeType": "application/json",
-						"text":     string(schemaBytes),
-					},
-				},
-			},
 		}
 
 	case "tools/list":
@@ -322,6 +353,9 @@ func (s *Server) callTool(ctx context.Context, authCtx apikeys.AuthContext, name
 	}
 
 	switch name {
+	case "get_guide":
+		return toolTextResult(skills.KibinotesSkill), nil
+
 	case "get_block_schema":
 		return toolJSONResult(blocks.SchemaDocument()), nil
 
@@ -1019,17 +1053,21 @@ func formatDocumentResponse(doc documents.Document) map[string]any {
 	return res
 }
 
-func toolJSONResult(payload any) map[string]any {
-	raw, _ := json.Marshal(payload)
+func toolTextResult(text string) map[string]any {
 	return map[string]any{
 		"content": []map[string]any{
 			{
 				"type": "text",
-				"text": string(raw),
+				"text": text,
 			},
 		},
 		"isError": false,
 	}
+}
+
+func toolJSONResult(payload any) map[string]any {
+	raw, _ := json.Marshal(payload)
+	return toolTextResult(string(raw))
 }
 
 func toolErrorResult(msg string) map[string]any {
@@ -1061,6 +1099,14 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
+		{
+			Name:        "get_guide",
+			Description: "Return the kibinotes Agent Guide (SKILL.md) explaining workspaces, page trees, BlockNote blocks, inline databases, invariants, and recommended MCP/API workflows.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
 		{
 			Name:        "get_block_schema",
 			Description: "Return kibinotes' canonical BlockNote Block[] JSON Schema and examples (including custom inline elements like pageLink).",

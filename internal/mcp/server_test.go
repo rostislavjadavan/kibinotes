@@ -154,7 +154,7 @@ func TestMCPScopesAndBlockMutationFlow(t *testing.T) {
 		t.Fatalf("expected 202 for notification, got %d", notifRec.Code)
 	}
 
-	// Read schema resource
+	// Read schema resource and agent guide resource + get_guide tool
 	resRec := postMCP(t, srv, readOnlyScoped.Secret, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -163,6 +163,26 @@ func TestMCPScopesAndBlockMutationFlow(t *testing.T) {
 	})
 	if resRec.Code != http.StatusOK || !strings.Contains(resRec.Body.String(), "pageLink") {
 		t.Fatalf("expected schema resource with pageLink, got %d %s", resRec.Code, resRec.Body.String())
+	}
+
+	guideResRec := postMCP(t, srv, readOnlyScoped.Secret, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      21,
+		"method":  "resources/read",
+		"params":  map[string]any{"uri": "kibinotes://guide"},
+	})
+	if guideResRec.Code != http.StatusOK || !strings.Contains(guideResRec.Body.String(), "name: kibinotes") || !strings.Contains(guideResRec.Body.String(), "text/markdown") {
+		t.Fatalf("expected guide resource with SKILL.md markdown, got %d %s", guideResRec.Code, guideResRec.Body.String())
+	}
+
+	guideToolRec := postMCP(t, srv, readOnlyScoped.Secret, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      22,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "get_guide", "arguments": map[string]any{}},
+	})
+	if guideToolRec.Code != http.StatusOK || !strings.Contains(guideToolRec.Body.String(), "kibinotes Agent Guide") || !strings.Contains(guideToolRec.Body.String(), `"isError":false`) {
+		t.Fatalf("expected get_guide tool to return SKILL.md, got %d %s", guideToolRec.Code, guideToolRec.Body.String())
 	}
 
 	// Read-only key tools/list hides write tools

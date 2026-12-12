@@ -19,6 +19,7 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 | Method & Path | Request Body | Response / Notes |
 |---|---|---|
 | `GET /api/health` | — | `200` `{"status":"ok"}` (public) |
+| `GET /skill.md` | — | `200` `text/markdown; charset=utf-8` (public) — canonical kibinotes Agent Guide (`skills/kibinotes/SKILL.md`) for local agent skills (`curl` / `npx skills add`) and web agents |
 | `GET /api/auth/config` | — | `200` `{"allowSignup":true|false}` (public) |
 | `POST /api/auth/signup` | `{ username, password }` | `201` Creates user + default `Personal` workspace + `Home` root doc, sets session cookie, returns `{ user, defaultWorkspaceId, defaultDocumentId }` (`403` when `ALLOW_SIGNUP=false`) |
 | `POST /api/auth/login` | `{ username, password }` | `200` Sets session cookie, returns `{ user }` |
@@ -105,7 +106,8 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 - **Auth:** `Authorization: Bearer kbn_...` required; key must have `allowMcp = true` (`401` if invalid, `403` if MCP not enabled).
 - **Protocol:** JSON-RPC 2.0 Streamable HTTP supporting protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05` (`initialize`, `notifications/initialized`, `ping`, `resources/list`, `resources/read`, `tools/list`, `tools/call`).
 - **Resources:**
-  - `kibinotes://schema/blocks` — Canonical JSON Schema and examples for kibinotes' BlockNote `Block[]` JSON format (including `pageLink` inline pills, `callout`, `childPages`, `database`, and multi-column blocks).
+  - `kibinotes://guide` (`text/markdown`) — Canonical kibinotes Agent Guide (`skills/kibinotes/SKILL.md`) describing workspaces, page trees, BlockNote blocks, inline databases, invariants, and MCP/API workflows.
+  - `kibinotes://schema/blocks` (`application/json`) — Canonical JSON Schema and examples for kibinotes' BlockNote `Block[]` JSON format (including `pageLink` inline pills, `callout`, `childPages`, `database`, and multi-column blocks).
 - **Tools (dynamically filtered by key `permission` and enforced per-workspace):**
-  - **Read tools (`read` & `write` keys):** `get_block_schema`, `list_workspaces`, `list_documents`, `search_documents`, `get_document` (returns parsed `blocks` JSON array with stable block `id`s, `fullWidth`, plus `databaseId`, `properties`, and `databaseContext` on row pages), `list_trash`, `list_databases`, `get_database`.
+  - **Read tools (`read` & `write` keys):** `get_guide`, `get_block_schema`, `list_workspaces`, `list_documents`, `search_documents`, `get_document` (returns parsed `blocks` JSON array with stable block `id`s, `fullWidth`, plus `databaseId`, `properties`, and `databaseContext` on row pages), `list_trash`, `list_databases`, `get_database`.
   - **Write tools (`write` keys only):** `create_workspace` (requires `allWorkspaces: true`), `update_workspace`, `delete_workspace` (enforces last-workspace guard), `create_document`, `update_document` (supports `title`, `icon`, `fullWidth`, `properties`, `blocks`), `mutate_blocks` (`append` / `insert` / `update` / `delete` by `blockId`), `move_document`, `delete_document`, `restore_document`, `create_database` (auto-embeds a `database` block in the host document unless `embedInDocument: false`), `update_database`, `delete_database`, `create_database_property`, `update_database_property`, `delete_database_property`, `create_database_view`, `update_database_view`, `delete_database_view`, `create_database_row` (supports `title`, `icon`, `properties`, `blocks`), `update_database_row`, `delete_database_row`.

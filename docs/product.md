@@ -85,7 +85,7 @@
     - **Password:** Update account password (requires current password + confirmed new password of 8–72 characters); revokes all other browser sessions and rotates the current session cookie.
     - **Session:** Log out (flushes pending editor saves first).
   - **API & MCP:**
-    - **Endpoints & MCP client config:** Copyable Streamable HTTP MCP URL (`/mcp`), REST API base URL (`/api`), Block JSON Schema URL (`/api/schema/blocks`), and a ready-to-paste MCP client JSON snippet.
+    - **Endpoints & MCP client config:** Copyable Streamable HTTP MCP URL (`/mcp`), REST API base URL (`/api`), Block JSON Schema URL (`/api/schema/blocks`), Agent Skill URL (`/skill.md`), and a ready-to-paste MCP client JSON snippet.
     - **Scoped access keys:** Create and revoke `kbn_...` Bearer keys scoped by service (**Both**, **API**, or **MCP**), permission (**Read-only** or **Read & write**), and workspaces (**All workspaces including future** or **Selected workspaces**). Secrets are revealed once at creation time and stored only as SHA-256 hashes.
   - **Danger zone:** Delete everything (requires typing username to confirm).
 - **Routes:**
