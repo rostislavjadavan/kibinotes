@@ -14,6 +14,7 @@ import (
 	"kibinotes/internal/blocks"
 	"kibinotes/internal/databases"
 	"kibinotes/internal/documents"
+	"kibinotes/internal/events"
 	"kibinotes/internal/workspaces"
 	"kibinotes/skills"
 )
@@ -115,6 +116,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	reqCtx := events.WithActor(r.Context(), authCtx.Key.Name, "key:"+authCtx.Key.ID)
+
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, rpcResponse{
@@ -146,7 +149,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		responses := make([]rpcResponse, 0, len(batch))
 		for _, req := range batch {
-			if resp := s.handleRPC(r.Context(), authCtx, req); resp != nil {
+			if resp := s.handleRPC(reqCtx, authCtx, req); resp != nil {
 				responses = append(responses, *resp)
 			}
 		}
@@ -168,7 +171,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := s.handleRPC(r.Context(), authCtx, req)
+	resp := s.handleRPC(reqCtx, authCtx, req)
 	if resp == nil {
 		w.WriteHeader(http.StatusAccepted)
 		return

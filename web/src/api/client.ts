@@ -138,6 +138,31 @@ export interface DocumentDetail extends DocumentTreeItem {
   createdAt: string
 }
 
+export type RevisionReason =
+  | 'auto'
+  | 'device_switch'
+  | 'api_mcp'
+  | 'before_overwrite'
+  | 'before_restore'
+  | 'manual'
+
+export interface DocumentRevisionSummary {
+  id: string
+  documentId: string
+  workspaceId: string
+  version: number
+  title: string
+  icon: string
+  reason: RevisionReason | string
+  actor?: string
+  createdAt: string
+}
+
+export interface DocumentRevision extends DocumentRevisionSummary {
+  contentJson: string
+  contentText: string
+}
+
 export interface SearchResult {
   id: string
   parentId: string | null
@@ -318,6 +343,7 @@ export const api = {
         contentJson?: string
         contentText?: string
         expectedVersion?: number
+        snapshotReason?: 'before_overwrite'
       },
       options?: { keepalive?: boolean },
     ) =>
@@ -350,6 +376,24 @@ export const api = {
     search: (workspaceId: string, query: string) =>
       request<{ results: SearchResult[] }>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/search?q=${encodeURIComponent(query)}`,
+      ),
+    listRevisions: (workspaceId: string, docId: string) =>
+      request<{ revisions: DocumentRevisionSummary[] }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(docId)}/revisions`,
+      ),
+    getRevision: (workspaceId: string, docId: string, revisionId: string) =>
+      request<DocumentRevision>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(docId)}/revisions/${encodeURIComponent(revisionId)}`,
+      ),
+    createRevision: (workspaceId: string, docId: string) =>
+      request<DocumentRevisionSummary>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(docId)}/revisions`,
+        { method: 'POST' },
+      ),
+    restoreRevision: (workspaceId: string, docId: string, revisionId: string) =>
+      request<DocumentDetail>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(docId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+        { method: 'POST' },
       ),
   },
   databases: {

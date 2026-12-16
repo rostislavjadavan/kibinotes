@@ -69,7 +69,14 @@ export function Dialog({
             </button>
           </div>
         )}
-        <div className={cn('min-h-0 overflow-y-auto', !hideHeader && 'p-5')}>{children}</div>
+        <div
+          className={cn(
+            'min-h-0 flex-1',
+            hideHeader ? 'flex flex-col overflow-hidden' : 'overflow-y-auto p-5',
+          )}
+        >
+          {children}
+        </div>
       </div>
     </div>,
     document.body,

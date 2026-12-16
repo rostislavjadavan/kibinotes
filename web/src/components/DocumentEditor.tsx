@@ -480,6 +480,7 @@ export function DocumentEditor({
         contentJson,
         contentText,
         expectedVersion: conflict.serverDoc.version,
+        snapshotReason: 'before_overwrite',
       })
       baseVersionRef.current = updated.version
       pendingRef.current = null

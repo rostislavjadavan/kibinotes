@@ -209,6 +209,24 @@ CREATE INDEX idx_database_views_db_pos ON database_views(database_id, position);
 	{8, "add_document_version", `
 ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
 `},
+	{9, "add_document_revisions", `
+CREATE TABLE document_revisions (
+    id           TEXT PRIMARY KEY,
+    document_id  TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    version      INTEGER NOT NULL,
+    title        TEXT NOT NULL,
+    icon         TEXT NOT NULL DEFAULT '',
+    content_json TEXT NOT NULL DEFAULT '[]',
+    content_text TEXT NOT NULL DEFAULT '',
+    reason       TEXT NOT NULL DEFAULT 'auto',
+    actor        TEXT NOT NULL DEFAULT '',
+    client_id    TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_document_revisions_doc_created ON document_revisions(document_id, created_at DESC, id DESC);
+CREATE INDEX idx_document_revisions_workspace_created ON document_revisions(workspace_id, created_at DESC);
+`},
 }
 
 func Migrate(ctx context.Context, conn *sql.DB) error {

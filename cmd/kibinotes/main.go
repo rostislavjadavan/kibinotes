@@ -39,16 +39,20 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Periodically purge trashed documents older than 30 days.
+	// Periodically purge trashed documents (>30d) and expired revisions (>30d, keeping >=30 per doc).
 	go func() {
 		runPurge := func() {
 			n, err := docRepo.PurgeExpired(ctx)
 			if err != nil {
 				slog.Error("purge expired trash", "error", err)
-				return
-			}
-			if n > 0 {
+			} else if n > 0 {
 				slog.Info("purged expired trash documents", "count", n)
+			}
+			revPurged, err := docRepo.PurgeExpiredRevisions(ctx)
+			if err != nil {
+				slog.Error("purge expired revisions", "error", err)
+			} else if revPurged > 0 {
+				slog.Info("purged expired document revisions", "count", revPurged)
 			}
 		}
 		runPurge()

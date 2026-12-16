@@ -6,6 +6,7 @@ import {
   Check,
   ChevronRight,
   Database,
+  History,
   Loader2,
   Maximize2,
   Minimize2,
@@ -22,6 +23,7 @@ import {
   ApiError,
   CLIENT_ID,
   type DocumentDetail,
+  type DocumentRevision,
   type DocumentTreeItem,
   type User,
   type Workspace,
@@ -37,6 +39,7 @@ import {
 import { DocumentIcon } from '@/components/DocumentIcon'
 import { QuickSearchModal } from '@/components/QuickSearchModal'
 import { TrashModal } from '@/components/TrashModal'
+import { VersionHistoryModal } from '@/components/VersionHistoryModal'
 import { UserSettingsDialog } from '@/components/UserSettingsDialog'
 import { Button } from '@/components/ui/button'
 import type { Theme, ThemePreference } from '@/hooks/useTheme'
@@ -81,6 +84,7 @@ export function WorkspacePage({
   )
   const [searchOpen, setSearchOpen] = useState(false)
   const [trashOpen, setTrashOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [trashCount, setTrashCount] = useState(0)
   const [userSettingsOpen, setUserSettingsOpen] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('saved')
@@ -704,6 +708,8 @@ export function WorkspacePage({
             icon: updated.icon,
             fullWidth: updated.fullWidth,
             properties: updated.properties,
+            contentJson: updated.contentJson,
+            contentText: updated.contentText,
             version: updated.version,
             updatedAt: updated.updatedAt,
           }
@@ -773,6 +779,52 @@ export function WorkspacePage({
       )
     }
   }, [workspaceId, activeDoc, handleDocumentSaved, syncWorkspace])
+
+  const handleOpenHistory = useCallback(async () => {
+    if (!activeDoc) return
+    await editorCtrlRef.current.flush()
+    setHistoryOpen(true)
+  }, [activeDoc])
+
+  const handleRestoredRevision = useCallback(
+    (restoredDoc: DocumentDetail) => {
+      applyRemoteDocument(restoredDoc, false)
+      showSyncNotice(`Restored to v${restoredDoc.version}`)
+    },
+    [applyRemoteDocument, showSyncNotice],
+  )
+
+  const handleSaveRevisionAsCopy = useCallback(
+    async (rev: DocumentRevision) => {
+      if (!workspaceId || !activeDoc) return
+      const currentTree = treeItemsRef.current
+      const fallbackRootId =
+        currentTree.find((i) => i.isRoot)?.id ?? activeWorkspaceRef.current?.rootDocumentId
+      let targetParentId = fallbackRootId ?? activeDoc.id
+      if (activeDoc.isRoot) {
+        targetParentId = activeDoc.id
+      } else if (
+        activeDoc.parentId &&
+        currentTree.some((i) => i.id === activeDoc.parentId)
+      ) {
+        targetParentId = activeDoc.parentId
+      }
+
+      const suffix = ` (v${rev.version} copy)`
+      const baseTitle = (rev.title.trim() || 'Untitled').slice(0, 200 - suffix.length)
+      const copyTitle = `${baseTitle}${suffix}`
+
+      const created = await api.documents.create(workspaceId, targetParentId, copyTitle, {
+        icon: rev.icon,
+        contentJson: rev.contentJson,
+        contentText: rev.contentText,
+      })
+      await loadTree(workspaceId)
+      navigate(`/w/${workspaceId}/d/${created.id}`)
+      showSyncNotice('Saved snapshot as new page')
+    },
+    [workspaceId, activeDoc, loadTree, navigate, showSyncNotice],
+  )
 
   const handleRefreshTrashCount = useCallback(async () => {
     if (!workspaceId) return
@@ -1009,28 +1061,40 @@ export function WorkspacePage({
 
           <div className="flex shrink-0 items-center gap-2 text-[12px] text-muted-foreground/70">
             {activeDoc && (
-              <button
-                type="button"
-                onClick={() => void handleToggleFullWidth()}
-                title={activeDoc.fullWidth ? 'Switch to standard width' : 'Expand to full width'}
-                aria-label={activeDoc.fullWidth ? 'Switch to standard width' : 'Expand to full width'}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] transition-colors hover:bg-accent/70 hover:text-foreground cursor-pointer',
-                  activeDoc.fullWidth ? 'bg-accent/60 text-foreground' : 'text-muted-foreground',
-                )}
-              >
-                {activeDoc.fullWidth ? (
-                  <>
-                    <Minimize2 className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Full width</span>
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Full width</span>
-                  </>
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenHistory()}
+                  title="Version history"
+                  aria-label="Version history"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground cursor-pointer"
+                >
+                  <History className="size-3.5" />
+                  <span className="hidden sm:inline">History</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleFullWidth()}
+                  title={activeDoc.fullWidth ? 'Switch to standard width' : 'Expand to full width'}
+                  aria-label={activeDoc.fullWidth ? 'Switch to standard width' : 'Expand to full width'}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] transition-colors hover:bg-accent/70 hover:text-foreground cursor-pointer',
+                    activeDoc.fullWidth ? 'bg-accent/60 text-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  {activeDoc.fullWidth ? (
+                    <>
+                      <Minimize2 className="size-3.5" />
+                      <span className="hidden sm:inline">Full width</span>
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="size-3.5" />
+                      <span className="hidden sm:inline">Full width</span>
+                    </>
+                  )}
+                </button>
+              </>
             )}
             {saveState === 'saving' && (
               <span className="flex items-center gap-1.5">
@@ -1152,6 +1216,18 @@ export function WorkspacePage({
               }
             }}
           />
+          {activeDoc && (
+            <VersionHistoryModal
+              open={historyOpen}
+              onOpenChange={setHistoryOpen}
+              workspaceId={workspaceId}
+              currentDoc={activeDoc}
+              treeItems={treeItems}
+              theme={theme}
+              onRestored={handleRestoredRevision}
+              onSaveRevisionAsCopy={handleSaveRevisionAsCopy}
+            />
+          )}
         </>
       )}
 

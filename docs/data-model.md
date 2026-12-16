@@ -55,6 +55,23 @@ CREATE INDEX idx_documents_workspace_parent_pos ON documents(workspace_id, paren
 CREATE INDEX idx_documents_workspace_deleted ON documents(workspace_id, deleted_at);
 CREATE INDEX idx_documents_database_pos ON documents(database_id, position) WHERE database_id IS NOT NULL;
 
+CREATE TABLE document_revisions (
+    id           TEXT PRIMARY KEY,
+    document_id  TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    version      INTEGER NOT NULL,
+    title        TEXT NOT NULL,
+    icon         TEXT NOT NULL DEFAULT '',
+    content_json TEXT NOT NULL DEFAULT '[]',
+    content_text TEXT NOT NULL DEFAULT '',
+    reason       TEXT NOT NULL DEFAULT 'auto',
+    actor        TEXT NOT NULL DEFAULT '',
+    client_id    TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_document_revisions_doc_created ON document_revisions(document_id, created_at DESC, id DESC);
+CREATE INDEX idx_document_revisions_workspace_created ON document_revisions(workspace_id, created_at DESC);
+
 CREATE TABLE databases (
     id           TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -146,3 +163,4 @@ CREATE VIRTUAL TABLE documents_fts USING fts5(
 | `6` | `add_databases` | Adds `databases`, `database_properties`, `database_views`, and `documents.full_width`, `documents.database_id`, `documents.properties_json` |
 | `7` | `database_show_title_and_drop_gallery` | Adds `databases.show_title` (`1` default) and narrows `database_views.type` to `table`, `list`, `board` |
 | `8` | `add_document_version` | Adds `documents.version INTEGER NOT NULL DEFAULT 1` for optimistic concurrency conflict detection |
+| `9` | `add_document_revisions` | Adds `document_revisions` table and indexes for coalesced document version history snapshots |

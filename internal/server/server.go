@@ -137,6 +137,10 @@ func (a *App) registerAPI() {
 	ws.POST("/documents/:docId/blocks", a.handleMutateDocumentBlocks, a.requireWrite)
 	ws.POST("/documents/:docId/move", a.handleMoveDocument, a.requireWrite)
 	ws.DELETE("/documents/:docId", a.handleDeleteDocument, a.requireWrite)
+	ws.GET("/documents/:docId/revisions", a.handleListDocumentRevisions)
+	ws.POST("/documents/:docId/revisions", a.handleCreateDocumentRevision, a.requireWrite)
+	ws.GET("/documents/:docId/revisions/:revisionId", a.handleGetDocumentRevision)
+	ws.POST("/documents/:docId/revisions/:revisionId/restore", a.handleRestoreDocumentRevision, a.requireWrite)
 	ws.GET("/search", a.handleSearchDocuments)
 
 	ws.GET("/trash", a.handleListTrash)
@@ -182,6 +186,8 @@ func (a *App) requireAuth(next echo.HandlerFunc) echo.HandlerFunc {
 			keyCopy := authCtx.Key
 			c.Set(userContextKey, authCtx.User)
 			c.Set(apiKeyContextKey, &keyCopy)
+			req := c.Request()
+			c.SetRequest(req.WithContext(events.WithActor(req.Context(), keyCopy.Name, "key:"+keyCopy.ID)))
 			return next(c)
 		}
 

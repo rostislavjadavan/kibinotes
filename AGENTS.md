@@ -72,6 +72,8 @@ Before finishing any change or iteration:
    make check
    make build
    ```
-2. For backend/API changes, verify unit tests cover authorization boundaries, root-document invariants, tree move/cycle edge cases, and Trash retention/restore rules.
-3. For routing/frontend/serving changes, run the built `./kibinotes` binary and verify `/api/health`, `/`, `/static/app/*`, client-side routes (`/w/.../d/...`), and dev-proxy HMR via `http://localhost:8080`.
+2. For backend/API changes, verify unit tests cover authorization boundaries, root-document invariants, tree move/cycle edge cases, optimistic concurrency/revision rules, and Trash retention/restore rules.
+3. For routing/frontend/UX changes, run the built `./kibinotes` binary against a temporary SQLite database and test end-to-end with `agent-browser` (headless Chrome):
+   - Verify `/api/health`, `/`, `/static/app/*`, client-side routes (`/w/.../d/...`), and dev-proxy HMR via `http://localhost:8080` when routing/serving changes.
+   - Exercise the new/changed UI flows interactively (use multiple `--session` instances when testing multi-tab/multi-device sync or conflicts), inspect screenshots for layout, scrollbars, and `size-*` icon alignment, confirm zero browser console errors (`agent-browser errors`), and close browser sessions + remove temporary test DBs when finished.
 4. Confirm [`docs/`](./docs/README.md) reflects any changes made in this iteration (including [`docs/roadmap.md`](./docs/roadmap.md)).

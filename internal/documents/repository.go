@@ -119,6 +119,7 @@ type UpdateInput struct {
 	ContentJSON     *string
 	ContentText     *string
 	ExpectedVersion *int
+	SnapshotReason  string
 }
 
 type SearchResult struct {
@@ -132,10 +133,22 @@ type SearchResult struct {
 type Repository struct {
 	db     *sql.DB
 	events events.Publisher
+	nowFn  func() time.Time
 }
 
 func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
+}
+
+func (r *Repository) SetClock(fn func() time.Time) {
+	r.nowFn = fn
+}
+
+func (r *Repository) nowUTC() time.Time {
+	if r.nowFn != nil {
+		return r.nowFn().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (r *Repository) SetEventPublisher(pub events.Publisher) {
@@ -412,6 +425,10 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID str
 		contentText = *input.ContentText
 	}
 
+	if err := r.maybeRecordRevision(ctx, tx, current, title, icon, contentJSON, input.SnapshotReason); err != nil {
+		return Document{}, err
+	}
+
 	res, err := tx.ExecContext(
 		ctx,
 		`UPDATE documents
@@ -492,6 +509,10 @@ func (r *Repository) MutateBlocks(ctx context.Context, ownerID, workspaceID, doc
 		default:
 			return Document{}, err
 		}
+	}
+
+	if err := r.maybeRecordRevision(ctx, tx, current, current.Title, current.Icon, contentJSON, ""); err != nil {
+		return Document{}, err
 	}
 
 	if _, err := tx.ExecContext(

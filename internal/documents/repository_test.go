@@ -9,6 +9,7 @@ import (
 	"kibinotes/internal/auth"
 	"kibinotes/internal/db"
 	"kibinotes/internal/documents"
+	"kibinotes/internal/events"
 )
 
 func strPtr(s string) *string { return &s }
@@ -317,5 +318,182 @@ func TestDocumentOptimisticConcurrency(t *testing.T) {
 	}
 	if updated3.Version != 3 {
 		t.Fatalf("expected version 3, got %d", updated3.Version)
+	}
+}
+
+func TestDocumentVersionHistoryAndPruning(t *testing.T) {
+	ctx := context.Background()
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+	if err := db.Migrate(ctx, conn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	authSvc := auth.NewService(conn)
+	docs := documents.NewRepository(conn)
+
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	docs.SetClock(func() time.Time { return now })
+
+	alice, err := authSvc.Signup(ctx, "alice", "password123")
+	if err != nil {
+		t.Fatalf("signup: %v", err)
+	}
+	wsID := alice.DefaultWorkspaceID
+	rootID := alice.DefaultDocumentID
+
+	// Create blank untitled doc; first edit should NOT snapshot blank starter doc.
+	doc, err := docs.Create(ctx, alice.User.ID, wsID, rootID, "Untitled")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	homeCtx := events.WithClientID(ctx, "tab-home")
+	t1 := "Spec"
+	c1 := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"v1 body"}]}]`
+	if _, err := docs.Update(homeCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		Title:       &t1,
+		ContentJSON: &c1,
+	}); err != nil {
+		t.Fatalf("first edit: %v", err)
+	}
+	revs, err := docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 0 {
+		t.Fatalf("expected 0 revisions after initial edit of blank untitled doc, got %d (err=%v)", len(revs), err)
+	}
+
+	// Second edit from home records first auto snapshot (capturing v2 "Spec" / "v1 body").
+	now = now.Add(1 * time.Minute)
+	c2 := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"v2 body"}]}]`
+	if _, err := docs.Update(homeCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		ContentJSON: &c2,
+	}); err != nil {
+		t.Fatalf("second edit: %v", err)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 1 || revs[0].Reason != documents.RevisionReasonAuto {
+		t.Fatalf("expected 1 auto revision, got %+v (err=%v)", revs, err)
+	}
+
+	// Another rapid edit from same device 2m later is throttled (still 1 revision).
+	now = now.Add(2 * time.Minute)
+	c3 := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"v3 body"}]}]`
+	if _, err := docs.Update(homeCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		ContentJSON: &c3,
+	}); err != nil {
+		t.Fatalf("third edit: %v", err)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 1 {
+		t.Fatalf("expected throttled edit to keep 1 revision, got %d", len(revs))
+	}
+
+	// Toggling fullWidth (metadata only) does NOT create a revision even after 15m.
+	now = now.Add(15 * time.Minute)
+	fw := true
+	if _, err := docs.Update(homeCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		FullWidth: &fw,
+	}); err != nil {
+		t.Fatalf("fullWidth toggle: %v", err)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 1 {
+		t.Fatalf("expected fullWidth toggle not to add revision, got %d", len(revs))
+	}
+
+	// Content edit after >=10m creates a new auto revision.
+	c4 := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"v4 body"}]}]`
+	if _, err := docs.Update(homeCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		ContentJSON: &c4,
+	}); err != nil {
+		t.Fatalf("fourth edit: %v", err)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 2 || revs[0].Reason != documents.RevisionReasonAuto {
+		t.Fatalf("expected 2 revisions after 15m gap, got %+v", revs)
+	}
+
+	// Switching to office device 1m later immediately captures a device_switch snapshot.
+	now = now.Add(1 * time.Minute)
+	officeCtx := events.WithClientID(ctx, "tab-office")
+	c5 := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"office edit"}]}]`
+	if _, err := docs.Update(officeCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		ContentJSON: &c5,
+	}); err != nil {
+		t.Fatalf("office edit: %v", err)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 3 || revs[0].Reason != documents.RevisionReasonDeviceSwitch {
+		t.Fatalf("expected device_switch revision, got %+v", revs)
+	}
+
+	// API/MCP edit 30s later captures an api_mcp snapshot with actor attribution.
+	now = now.Add(30 * time.Second)
+	mcpCtx := events.WithActor(ctx, "Claude MCP", "key:k1")
+	c6 := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"mcp edit"}]}]`
+	if _, err := docs.Update(mcpCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		ContentJSON: &c6,
+	}); err != nil {
+		t.Fatalf("mcp edit: %v", err)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 4 || revs[0].Reason != documents.RevisionReasonAPIMCP || revs[0].Actor != "Claude MCP" {
+		t.Fatalf("expected api_mcp revision with actor, got %+v", revs)
+	}
+
+	// Explicit before_overwrite snapshot always records even 5s later.
+	now = now.Add(5 * time.Second)
+	c7 := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"forced overwrite"}]}]`
+	if _, err := docs.Update(officeCtx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		ContentJSON:    &c7,
+		SnapshotReason: documents.RevisionReasonBeforeOverwrite,
+	}); err != nil {
+		t.Fatalf("overwrite edit: %v", err)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 5 || revs[0].Reason != documents.RevisionReasonBeforeOverwrite {
+		t.Fatalf("expected before_overwrite revision, got %+v", revs)
+	}
+
+	// Restore the very first snapshot (oldest in list -> "v1 body").
+	now = now.Add(1 * time.Minute)
+	oldestID := revs[len(revs)-1].ID
+	restored, err := docs.RestoreRevision(officeCtx, alice.User.ID, wsID, doc.ID, oldestID)
+	if err != nil {
+		t.Fatalf("restore revision: %v", err)
+	}
+	if restored.ContentText != "v1 body" {
+		t.Fatalf("expected restored contentText 'v1 body', got %q", restored.ContentText)
+	}
+	// Restore must have recorded a before_restore snapshot of "forced overwrite".
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 6 || revs[0].Reason != documents.RevisionReasonBeforeRestore {
+		t.Fatalf("expected before_restore snapshot (total 6), got %+v", revs)
+	}
+	latestRev, err := docs.GetRevision(ctx, alice.User.ID, wsID, doc.ID, revs[0].ID)
+	if err != nil || latestRev.ContentText != "forced overwrite" {
+		t.Fatalf("expected before_restore snapshot to hold 'forced overwrite', got %+v (err=%v)", latestRev, err)
+	}
+
+	// Manual snapshot works cleanly.
+	now = now.Add(1 * time.Minute)
+	manual, err := docs.CreateRevision(officeCtx, alice.User.ID, wsID, doc.ID)
+	if err != nil || manual.Reason != documents.RevisionReasonManual {
+		t.Fatalf("expected manual revision, got %+v (err=%v)", manual, err)
+	}
+
+	// Pruning: advance 40 days and prune with minKeep=3 -> deletes 4 oldest, keeps 3 newest.
+	purged, err := docs.PurgeExpiredRevisionsBefore(ctx, now.Add(40*24*time.Hour), 3)
+	if err != nil {
+		t.Fatalf("purge revisions: %v", err)
+	}
+	if purged != 4 {
+		t.Fatalf("expected 4 purged revisions (7 - 3 kept), got %d", purged)
+	}
+	revs, err = docs.ListRevisions(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil || len(revs) != 3 {
+		t.Fatalf("expected 3 remaining revisions after prune, got %d", len(revs))
 	}
 }

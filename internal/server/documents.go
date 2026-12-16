@@ -16,7 +16,8 @@ func mapDocumentError(err error) error {
 	switch {
 	case errors.Is(err, documents.ErrWorkspaceNotFound),
 		errors.Is(err, documents.ErrNotFound),
-		errors.Is(err, documents.ErrBlockNotFound):
+		errors.Is(err, documents.ErrBlockNotFound),
+		errors.Is(err, documents.ErrRevisionNotFound):
 		return echo.NewHTTPError(http.StatusNotFound, err.Error())
 	case errors.Is(err, documents.ErrParentNotFound),
 		errors.Is(err, documents.ErrRootImmutable),
@@ -91,6 +92,7 @@ func (a *App) handleUpdateDocument(c echo.Context) error {
 		Blocks          json.RawMessage `json:"blocks"`
 		ContentText     *string         `json:"contentText"`
 		ExpectedVersion *int            `json:"expectedVersion"`
+		SnapshotReason  string          `json:"snapshotReason"`
 	}
 	if err := c.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
@@ -102,6 +104,11 @@ func (a *App) handleUpdateDocument(c echo.Context) error {
 		contentJSON = &s
 	}
 
+	snapshotReason := ""
+	if input.SnapshotReason == documents.RevisionReasonBeforeOverwrite {
+		snapshotReason = documents.RevisionReasonBeforeOverwrite
+	}
+
 	user := currentUser(c)
 	doc, err := a.documents.Update(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"), documents.UpdateInput{
 		Title:           input.Title,
@@ -111,6 +118,7 @@ func (a *App) handleUpdateDocument(c echo.Context) error {
 		ContentJSON:     contentJSON,
 		ContentText:     input.ContentText,
 		ExpectedVersion: input.ExpectedVersion,
+		SnapshotReason:  snapshotReason,
 	})
 	if err != nil {
 		var conflictErr *documents.ConflictError
@@ -185,6 +193,42 @@ func (a *App) handleListTrash(c echo.Context) error {
 func (a *App) handleRestoreDocument(c echo.Context) error {
 	user := currentUser(c)
 	doc, err := a.documents.Restore(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"))
+	if err != nil {
+		return mapDocumentError(err)
+	}
+	return c.JSON(http.StatusOK, doc)
+}
+
+func (a *App) handleListDocumentRevisions(c echo.Context) error {
+	user := currentUser(c)
+	revisions, err := a.documents.ListRevisions(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"))
+	if err != nil {
+		return mapDocumentError(err)
+	}
+	return c.JSON(http.StatusOK, map[string]any{"revisions": revisions})
+}
+
+func (a *App) handleGetDocumentRevision(c echo.Context) error {
+	user := currentUser(c)
+	rev, err := a.documents.GetRevision(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"), c.Param("revisionId"))
+	if err != nil {
+		return mapDocumentError(err)
+	}
+	return c.JSON(http.StatusOK, rev)
+}
+
+func (a *App) handleCreateDocumentRevision(c echo.Context) error {
+	user := currentUser(c)
+	rev, err := a.documents.CreateRevision(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"))
+	if err != nil {
+		return mapDocumentError(err)
+	}
+	return c.JSON(http.StatusCreated, rev)
+}
+
+func (a *App) handleRestoreDocumentRevision(c echo.Context) error {
+	user := currentUser(c)
+	doc, err := a.documents.RestoreRevision(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"), c.Param("revisionId"))
 	if err != nil {
 		return mapDocumentError(err)
 	}

@@ -31,6 +31,13 @@ type Publisher interface {
 }
 
 type clientIDKey struct{}
+type actorKey struct{}
+
+// ActorInfo identifies an API/MCP key (or external actor) performing a write.
+type ActorInfo struct {
+	Name   string
+	Source string // e.g. "key:<keyId>"
+}
 
 // WithClientID attaches an optional originating browser tab client ID to ctx so
 // the SSE hub can skip echoing events back to the tab that triggered them.
@@ -48,6 +55,23 @@ func ClientIDFromContext(ctx context.Context) string {
 	}
 	id, _ := ctx.Value(clientIDKey{}).(string)
 	return id
+}
+
+// WithActor attaches API/MCP key actor metadata to ctx for revision history attribution.
+func WithActor(ctx context.Context, name, source string) context.Context {
+	if name == "" && source == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, actorKey{}, ActorInfo{Name: name, Source: source})
+}
+
+// ActorFromContext returns the API/MCP actor metadata from ctx, if present.
+func ActorFromContext(ctx context.Context) (ActorInfo, bool) {
+	if ctx == nil {
+		return ActorInfo{}, false
+	}
+	info, ok := ctx.Value(actorKey{}).(ActorInfo)
+	return info, ok
 }
 
 type subscriber struct {

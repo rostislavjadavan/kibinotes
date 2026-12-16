@@ -957,3 +957,134 @@ func TestDocumentConflictAndWorkspaceSSE(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 }
+
+func TestDocumentRevisionsHTTPAndAuth(t *testing.T) {
+	h := newTestServer(t)
+
+	// Sign up Alice and Bob.
+	rec := doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "alice",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("alice signup: %d", rec.Code)
+	}
+	aliceCookies := rec.Result().Cookies()
+	var aliceSignup struct {
+		DefaultWorkspaceID string `json:"defaultWorkspaceId"`
+		DefaultDocumentID  string `json:"defaultDocumentId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceSignup)
+	wsID := aliceSignup.DefaultWorkspaceID
+	docID := aliceSignup.DefaultDocumentID
+
+	rec = doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "bob",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("bob signup: %d", rec.Code)
+	}
+	bobCookies := rec.Result().Cookies()
+
+	// Create a manual snapshot on Alice's root doc.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions", nil, aliceCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating manual revision, got %d %s", rec.Code, rec.Body.String())
+	}
+	var manualRev documents.RevisionSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &manualRev); err != nil {
+		t.Fatalf("decode manual rev: %v", err)
+	}
+	if manualRev.Reason != documents.RevisionReasonManual {
+		t.Fatalf("expected manual reason, got %q", manualRev.Reason)
+	}
+
+	// Bob cannot list, read, or restore Alice's revisions -> 404.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions", nil, bobCookies)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-user list revisions, got %d", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions/"+manualRev.ID, nil, bobCookies)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-user get revision, got %d", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions/"+manualRev.ID+"/restore", nil, bobCookies)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-user restore revision, got %d", rec.Code)
+	}
+
+	// Create a read-only API key and a write API key.
+	rec = doJSON(t, h, http.MethodPost, "/api/keys", map[string]any{
+		"name":          "Read Bot",
+		"allowApi":      true,
+		"allowMcp":      false,
+		"permission":    "read",
+		"allWorkspaces": true,
+	}, aliceCookies)
+	var roKey struct{ Secret string `json:"secret"` }
+	_ = json.Unmarshal(rec.Body.Bytes(), &roKey)
+
+	rec = doJSON(t, h, http.MethodPost, "/api/keys", map[string]any{
+		"name":          "Sync Agent",
+		"allowApi":      true,
+		"allowMcp":      false,
+		"permission":    "write",
+		"allWorkspaces": true,
+	}, aliceCookies)
+	var rwKey struct{ Secret string `json:"secret"` }
+	_ = json.Unmarshal(rec.Body.Bytes(), &rwKey)
+
+	// Read-only key can list & read revisions, but gets 403 on create/restore.
+	rec = doBearerJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions", roKey.Secret, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing revisions with read key, got %d", rec.Code)
+	}
+	rec = doBearerJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions", roKey.Secret, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 creating revision with read key, got %d", rec.Code)
+	}
+	rec = doBearerJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions/"+manualRev.ID+"/restore", roKey.Secret, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 restoring revision with read key, got %d", rec.Code)
+	}
+
+	// Write API key modifies document -> captures api_mcp revision with actor="Sync Agent".
+	rec = doBearerJSON(t, h, http.MethodPatch, "/api/workspaces/"+wsID+"/documents/"+docID, rwKey.Secret, map[string]any{
+		"title": "Edited by Agent",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on write key patch, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Second write after agent edit (browser) creates another snapshot or list shows manual + api_mcp.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions", nil, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list revisions: %d", rec.Code)
+	}
+	var listResp struct {
+		Revisions []documents.RevisionSummary `json:"revisions"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Revisions) < 1 {
+		t.Fatalf("expected revisions listed, got %+v", listResp.Revisions)
+	}
+
+	// Restore back to the original manual snapshot ("Home").
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions/"+manualRev.ID+"/restore", nil, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 restoring revision, got %d %s", rec.Code, rec.Body.String())
+	}
+	var restored documents.Document
+	_ = json.Unmarshal(rec.Body.Bytes(), &restored)
+	if restored.Title != "Home" {
+		t.Fatalf("expected restored title 'Home', got %q", restored.Title)
+	}
+
+	// Verify before_restore snapshot of "Edited by Agent" is now present in history!
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/documents/"+docID+"/revisions", nil, aliceCookies)
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Revisions) < 2 || listResp.Revisions[0].Reason != documents.RevisionReasonBeforeRestore || listResp.Revisions[0].Title != "Edited by Agent" {
+		t.Fatalf("expected before_restore revision of 'Edited by Agent', got %+v", listResp.Revisions)
+	}
+}
