@@ -5,6 +5,7 @@ import {
   type DatabaseProperty,
   type DatabasePropertyType,
   type DocumentDatabaseContext,
+  type DocumentDetail,
   type SelectOption,
 } from '@/api/client'
 import { PropertyIcon } from '@/components/database/PropertyIcon'
@@ -17,6 +18,7 @@ interface DocumentPropertiesBarProps {
   databaseContext: DocumentDatabaseContext
   initialValues: Record<string, unknown>
   onNavigateDoc: (docId: string) => void
+  onDocumentUpdated?: (doc: DocumentDetail) => void
 }
 
 export function DocumentPropertiesBar({
@@ -25,6 +27,7 @@ export function DocumentPropertiesBar({
   databaseContext,
   initialValues,
   onNavigateDoc,
+  onDocumentUpdated,
 }: DocumentPropertiesBarProps) {
   const [properties, setProperties] = useState<DatabaseProperty[]>(databaseContext.properties)
   const [values, setValues] = useState<Record<string, unknown>>(initialValues)
@@ -73,9 +76,10 @@ export function DocumentPropertiesBar({
       return next
     })
     try {
-      await api.documents.update(workspaceId, docId, {
+      const updated = await api.documents.update(workspaceId, docId, {
         properties: { [propId]: nextVal ?? null },
       })
+      onDocumentUpdated?.(updated)
     } catch {
       // Keep UI responsive; next reload syncs canonical state
     }

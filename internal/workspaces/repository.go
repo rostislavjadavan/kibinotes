@@ -59,6 +59,19 @@ func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }
 
+func (r *Repository) VerifyOwner(ctx context.Context, ownerID, workspaceID string) error {
+	var exists int
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT 1 FROM workspaces WHERE id = ? AND owner_id = ?`,
+		workspaceID, ownerID,
+	).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
 func (r *Repository) List(ctx context.Context, ownerID string) ([]Workspace, error) {
 	rows, err := r.db.QueryContext(
 		ctx,

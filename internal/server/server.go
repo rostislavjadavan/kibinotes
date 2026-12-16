@@ -10,6 +10,7 @@ import (
 	"kibinotes/internal/auth"
 	"kibinotes/internal/databases"
 	"kibinotes/internal/documents"
+	"kibinotes/internal/events"
 	"kibinotes/internal/mcp"
 	"kibinotes/internal/workspaces"
 	"kibinotes/skills"
@@ -36,6 +37,7 @@ type App struct {
 	documents     *documents.Repository
 	databases     *databases.Repository
 	apiKeys       *apikeys.Repository
+	events        *events.Hub
 	mcp           *mcp.Server
 	cookieSecure  bool
 	disableSignup bool
@@ -59,6 +61,10 @@ func New(
 		middleware.Logger(),
 	)
 
+	hub := events.NewHub()
+	docRepo.SetEventPublisher(hub)
+	dbRepo.SetEventPublisher(hub)
+
 	app := &App{
 		echo:          e,
 		auth:          authSvc,
@@ -66,6 +72,7 @@ func New(
 		documents:     docRepo,
 		databases:     dbRepo,
 		apiKeys:       apiKeysRepo,
+		events:        hub,
 		mcp:           mcp.NewServer(apiKeysRepo, workspaceRepo, docRepo, dbRepo),
 		cookieSecure:  opts.CookieSecure,
 		disableSignup: opts.DisableSignup,
@@ -104,7 +111,7 @@ func (a *App) registerAPI() {
 	api.POST("/auth/login", a.handleLogin)
 	api.POST("/auth/logout", a.handleLogout)
 
-	authed := api.Group("", a.requireAuth)
+	authed := api.Group("", a.requireAuth, attachClientID)
 	authed.GET("/auth/me", a.handleMe)
 	authed.PATCH("/auth/password", a.handleUpdatePassword, a.requireSession)
 	authed.DELETE("/auth/me", a.handleDeleteAccount, a.requireSession)
@@ -119,6 +126,7 @@ func (a *App) registerAPI() {
 	authed.POST("/workspaces", a.handleCreateWorkspace, a.requireWrite)
 
 	ws := authed.Group("/workspaces/:workspaceId", a.requireWorkspaceScope)
+	ws.GET("/events", a.handleWorkspaceEvents)
 	ws.PATCH("", a.handleRenameWorkspace, a.requireWrite)
 	ws.DELETE("", a.handleDeleteWorkspace, a.requireWrite)
 

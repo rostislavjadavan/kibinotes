@@ -206,6 +206,9 @@ DROP TABLE database_views;
 ALTER TABLE database_views_new RENAME TO database_views;
 CREATE INDEX idx_database_views_db_pos ON database_views(database_id, position);
 `},
+	{8, "add_document_version", `
+ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+`},
 }
 
 func Migrate(ctx context.Context, conn *sql.DB) error {

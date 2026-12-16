@@ -534,13 +534,14 @@ func (s *Server) callTool(ctx context.Context, authCtx apikeys.AuthContext, name
 			return toolErrorResult("API key is read-only"), nil
 		}
 		var args struct {
-			WorkspaceID string          `json:"workspaceId"`
-			DocumentID  string          `json:"documentId"`
-			Title       *string         `json:"title"`
-			Icon        *string         `json:"icon"`
-			FullWidth   *bool           `json:"fullWidth"`
-			Properties  map[string]any  `json:"properties"`
-			Blocks      json.RawMessage `json:"blocks"`
+			WorkspaceID     string          `json:"workspaceId"`
+			DocumentID      string          `json:"documentId"`
+			Title           *string         `json:"title"`
+			Icon            *string         `json:"icon"`
+			FullWidth       *bool           `json:"fullWidth"`
+			Properties      map[string]any  `json:"properties"`
+			Blocks          json.RawMessage `json:"blocks"`
+			ExpectedVersion *int            `json:"expectedVersion"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil || strings.TrimSpace(args.WorkspaceID) == "" || strings.TrimSpace(args.DocumentID) == "" {
 			return toolErrorResult("workspaceId and documentId are required"), nil
@@ -554,11 +555,12 @@ func (s *Server) callTool(ctx context.Context, authCtx apikeys.AuthContext, name
 			contentJSON = &s
 		}
 		doc, err := s.documents.Update(ctx, authCtx.User.ID, args.WorkspaceID, args.DocumentID, documents.UpdateInput{
-			Title:       args.Title,
-			Icon:        args.Icon,
-			FullWidth:   args.FullWidth,
-			Properties:  args.Properties,
-			ContentJSON: contentJSON,
+			Title:           args.Title,
+			Icon:            args.Icon,
+			FullWidth:       args.FullWidth,
+			Properties:      args.Properties,
+			ContentJSON:     contentJSON,
+			ExpectedVersion: args.ExpectedVersion,
 		})
 		if err != nil {
 			return toolErrorResult(err.Error()), nil
@@ -1038,6 +1040,7 @@ func formatDocumentResponse(doc documents.Document) map[string]any {
 		"icon":        doc.Icon,
 		"fullWidth":   doc.FullWidth,
 		"position":    doc.Position,
+		"version":     doc.Version,
 		"createdAt":   doc.CreatedAt,
 		"updatedAt":   doc.UpdatedAt,
 		"contentText": doc.ContentText,

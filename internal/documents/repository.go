@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"kibinotes/internal/blocks"
+	"kibinotes/internal/events"
 
 	"github.com/google/uuid"
 )
@@ -26,7 +27,22 @@ var (
 	ErrInvalidInput      = errors.New("invalid document input")
 	ErrInTrash           = errors.New("document is in trash and must be restored before editing")
 	ErrBlockNotFound     = errors.New("block not found")
+	ErrConflict          = errors.New("document was modified on another device")
 )
+
+// ConflictError is returned when an optimistic concurrency check (ExpectedVersion)
+// fails because the document has been updated since the caller last fetched it.
+type ConflictError struct {
+	Current Document
+}
+
+func (e *ConflictError) Error() string {
+	return ErrConflict.Error()
+}
+
+func (e *ConflictError) Unwrap() error {
+	return ErrConflict
+}
 
 type TreeItem struct {
 	ID          string  `json:"id"`
@@ -36,6 +52,7 @@ type TreeItem struct {
 	Title       string  `json:"title"`
 	Icon        string  `json:"icon"`
 	Position    int     `json:"position"`
+	Version     int     `json:"version"`
 	UpdatedAt   string  `json:"updatedAt"`
 }
 
@@ -69,6 +86,7 @@ type Document struct {
 	ContentJSON     string           `json:"contentJson"`
 	ContentText     string           `json:"contentText"`
 	Position        int              `json:"position"`
+	Version         int              `json:"version"`
 	DeletedAt       *string          `json:"deletedAt,omitempty"`
 	CreatedAt       string           `json:"createdAt"`
 	UpdatedAt       string           `json:"updatedAt"`
@@ -94,12 +112,13 @@ type CreateInput struct {
 }
 
 type UpdateInput struct {
-	Title       *string
-	Icon        *string
-	FullWidth   *bool
-	Properties  map[string]any
-	ContentJSON *string
-	ContentText *string
+	Title           *string
+	Icon            *string
+	FullWidth       *bool
+	Properties      map[string]any
+	ContentJSON     *string
+	ContentText     *string
+	ExpectedVersion *int
 }
 
 type SearchResult struct {
@@ -111,11 +130,22 @@ type SearchResult struct {
 }
 
 type Repository struct {
-	db *sql.DB
+	db     *sql.DB
+	events events.Publisher
 }
 
 func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
+}
+
+func (r *Repository) SetEventPublisher(pub events.Publisher) {
+	r.events = pub
+}
+
+func (r *Repository) publish(ctx context.Context, evt events.Event) {
+	if r.events != nil {
+		r.events.Publish(ctx, evt)
+	}
 }
 
 type queryRower interface {
@@ -142,7 +172,7 @@ func (r *Repository) ListTree(ctx context.Context, ownerID, workspaceID string) 
 
 	rows, err := r.db.QueryContext(
 		ctx,
-		`SELECT id, workspace_id, parent_id, is_root, title, icon, position, updated_at
+		`SELECT id, workspace_id, parent_id, is_root, title, icon, position, version, updated_at
 		 FROM documents
 		 WHERE workspace_id = ? AND deleted_at IS NULL AND database_id IS NULL
 		 ORDER BY is_root DESC, parent_id ASC, position ASC, created_at ASC, id ASC`,
@@ -158,7 +188,7 @@ func (r *Repository) ListTree(ctx context.Context, ownerID, workspaceID string) 
 		var item TreeItem
 		var parentID sql.NullString
 		var isRoot int
-		if err := rows.Scan(&item.ID, &item.WorkspaceID, &parentID, &isRoot, &item.Title, &item.Icon, &item.Position, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.WorkspaceID, &parentID, &isRoot, &item.Title, &item.Icon, &item.Position, &item.Version, &item.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan tree item: %w", err)
 		}
 		if parentID.Valid {
@@ -274,12 +304,21 @@ func (r *Repository) CreateWithInput(ctx context.Context, ownerID, workspaceID s
 	if err := tx.Commit(); err != nil {
 		return Document{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentCreated,
+		WorkspaceID: workspaceID,
+		DocumentID:  doc.ID,
+		Version:     doc.Version,
+	})
 	return doc, nil
 }
 
 func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID string, input UpdateInput) (Document, error) {
 	if input.Title == nil && input.Icon == nil && input.FullWidth == nil && input.Properties == nil && input.ContentJSON == nil && input.ContentText == nil {
 		return Document{}, ErrInvalidInput
+	}
+	if input.ExpectedVersion != nil && *input.ExpectedVersion < 1 {
+		return Document{}, fmt.Errorf("%w: expectedVersion must be >= 1", ErrInvalidInput)
 	}
 
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -298,6 +337,12 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID str
 	}
 	if current.DeletedAt != nil {
 		return Document{}, ErrInTrash
+	}
+	if input.ExpectedVersion != nil && current.Version != *input.ExpectedVersion {
+		if err := attachDatabaseContext(ctx, tx, &current); err != nil {
+			return Document{}, err
+		}
+		return Document{}, &ConflictError{Current: current}
 	}
 
 	title := current.Title
@@ -367,14 +412,25 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID str
 		contentText = *input.ContentText
 	}
 
-	if _, err := tx.ExecContext(
+	res, err := tx.ExecContext(
 		ctx,
 		`UPDATE documents
-		 SET title = ?, icon = ?, full_width = ?, properties_json = ?, content_json = ?, content_text = ?, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = ? AND workspace_id = ?`,
-		title, icon, fullWidthInt, string(propsJSONBytes), contentJSON, contentText, docID, workspaceID,
-	); err != nil {
+		 SET title = ?, icon = ?, full_width = ?, properties_json = ?, content_json = ?, content_text = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND workspace_id = ? AND version = ?`,
+		title, icon, fullWidthInt, string(propsJSONBytes), contentJSON, contentText, docID, workspaceID, current.Version,
+	)
+	if err != nil {
 		return Document{}, fmt.Errorf("update document: %w", err)
+	}
+	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
+		latest, loadErr := loadDocument(ctx, tx, workspaceID, docID)
+		if loadErr != nil {
+			return Document{}, loadErr
+		}
+		if err := attachDatabaseContext(ctx, tx, &latest); err != nil {
+			return Document{}, err
+		}
+		return Document{}, &ConflictError{Current: latest}
 	}
 
 	updated, err := loadDocument(ctx, tx, workspaceID, docID)
@@ -386,6 +442,21 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID str
 	}
 	if err := tx.Commit(); err != nil {
 		return Document{}, err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentUpdated,
+		WorkspaceID: workspaceID,
+		DocumentID:  updated.ID,
+		Version:     updated.Version,
+	})
+	if updated.DatabaseID != nil {
+		r.publish(ctx, events.Event{
+			Type:        events.TypeDatabaseUpdated,
+			WorkspaceID: workspaceID,
+			DatabaseID:  *updated.DatabaseID,
+			DocumentID:  updated.ID,
+			Version:     updated.Version,
+		})
 	}
 	return updated, nil
 }
@@ -426,7 +497,7 @@ func (r *Repository) MutateBlocks(ctx context.Context, ownerID, workspaceID, doc
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE documents
-		 SET content_json = ?, content_text = ?, updated_at = CURRENT_TIMESTAMP
+		 SET content_json = ?, content_text = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND workspace_id = ?`,
 		contentJSON, contentText, docID, workspaceID,
 	); err != nil {
@@ -440,6 +511,12 @@ func (r *Repository) MutateBlocks(ctx context.Context, ownerID, workspaceID, doc
 	if err := tx.Commit(); err != nil {
 		return Document{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentUpdated,
+		WorkspaceID: workspaceID,
+		DocumentID:  updated.ID,
+		Version:     updated.Version,
+	})
 	return updated, nil
 }
 
@@ -566,7 +643,15 @@ func (r *Repository) Move(ctx context.Context, ownerID, workspaceID, docID, newP
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentMoved,
+		WorkspaceID: workspaceID,
+		DocumentID:  docID,
+	})
+	return nil
 }
 
 // Delete soft-deletes a non-root document and its active subtree into Trash.
@@ -602,7 +687,7 @@ func (r *Repository) Delete(ctx context.Context, ownerID, workspaceID, docID str
 			UNION ALL
 			SELECT d.id FROM documents d JOIN subtree s ON d.parent_id = s.id WHERE d.workspace_id = ? AND d.deleted_at IS NULL
 		)
-		UPDATE documents SET deleted_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT id FROM subtree)`,
+		UPDATE documents SET deleted_at = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT id FROM subtree)`,
 		docID, workspaceID, workspaceID, now,
 	); err != nil {
 		return fmt.Errorf("soft delete subtree: %w", err)
@@ -667,7 +752,23 @@ func (r *Repository) Delete(ctx context.Context, ownerID, workspaceID, docID str
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentDeleted,
+		WorkspaceID: workspaceID,
+		DocumentID:  docID,
+	})
+	if doc.DatabaseID != nil {
+		r.publish(ctx, events.Event{
+			Type:        events.TypeDatabaseUpdated,
+			WorkspaceID: workspaceID,
+			DatabaseID:  *doc.DatabaseID,
+			DocumentID:  docID,
+		})
+	}
+	return nil
 }
 
 // ListTrash purges any expired items in the workspace and returns all trashed documents.
@@ -821,7 +922,7 @@ func (r *Repository) Restore(ctx context.Context, ownerID, workspaceID, docID st
 			UNION ALL
 			SELECT d.id FROM documents d JOIN subtree s ON d.parent_id = s.id WHERE d.workspace_id = ?
 		)
-		UPDATE documents SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT id FROM subtree)`,
+		UPDATE documents SET deleted_at = NULL, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT id FROM subtree)`,
 		docID, workspaceID, workspaceID,
 	); err != nil {
 		return Document{}, fmt.Errorf("restore subtree: %w", err)
@@ -897,6 +998,21 @@ func (r *Repository) Restore(ctx context.Context, ownerID, workspaceID, docID st
 	if err := tx.Commit(); err != nil {
 		return Document{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentRestored,
+		WorkspaceID: workspaceID,
+		DocumentID:  restored.ID,
+		Version:     restored.Version,
+	})
+	if restored.DatabaseID != nil {
+		r.publish(ctx, events.Event{
+			Type:        events.TypeDatabaseUpdated,
+			WorkspaceID: workspaceID,
+			DatabaseID:  *restored.DatabaseID,
+			DocumentID:  restored.ID,
+			Version:     restored.Version,
+		})
+	}
 	return restored, nil
 }
 
@@ -944,7 +1060,15 @@ func (r *Repository) PermanentDelete(ctx context.Context, ownerID, workspaceID, 
 		return fmt.Errorf("permanent delete document: %w", err)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeTrashChanged,
+		WorkspaceID: workspaceID,
+		DocumentID:  docID,
+	})
+	return nil
 }
 
 // EmptyTrash permanently deletes all trashed documents in a workspace.
@@ -982,7 +1106,14 @@ func (r *Repository) EmptyTrash(ctx context.Context, ownerID, workspaceID string
 		return fmt.Errorf("empty trash databases: %w", err)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeTrashChanged,
+		WorkspaceID: workspaceID,
+	})
+	return nil
 }
 
 // PurgeExpired permanently deletes all trashed documents older than TrashRetention (30 days).
@@ -1138,14 +1269,14 @@ func loadDocument(ctx context.Context, q queryRower, workspaceID, docID string) 
 	var fullWidth int
 	err := q.QueryRowContext(
 		ctx,
-		`SELECT id, workspace_id, parent_id, is_root, title, icon, full_width, database_id, properties_json, content_json, content_text, position, deleted_at, created_at, updated_at
+		`SELECT id, workspace_id, parent_id, is_root, title, icon, full_width, database_id, properties_json, content_json, content_text, position, version, deleted_at, created_at, updated_at
 		 FROM documents
 		 WHERE id = ? AND workspace_id = ?`,
 		docID, workspaceID,
 	).Scan(
 		&doc.ID, &doc.WorkspaceID, &parentID, &isRoot,
 		&doc.Title, &doc.Icon, &fullWidth, &databaseID, &propsJSON, &doc.ContentJSON, &doc.ContentText,
-		&doc.Position, &deletedAt, &doc.CreatedAt, &doc.UpdatedAt,
+		&doc.Position, &doc.Version, &deletedAt, &doc.CreatedAt, &doc.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Document{}, ErrNotFound

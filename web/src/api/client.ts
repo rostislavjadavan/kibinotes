@@ -1,3 +1,8 @@
+export const CLIENT_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
 export interface User {
   id: string
   username: string
@@ -23,6 +28,7 @@ export interface DocumentTreeItem {
   title: string
   icon: string
   position: number
+  version: number
   updatedAt: string
 }
 
@@ -186,16 +192,30 @@ export interface CreateApiKeyResponse {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  code?: string
+  data?: unknown
+  constructor(status: number, message: string, code?: string, data?: unknown) {
     super(message)
     this.status = status
+    this.code = code
+    this.data = data
   }
+}
+
+export function isVersionConflictError(
+  err: unknown,
+): err is ApiError & { data: { current: DocumentDetail } } {
+  if (!(err instanceof ApiError)) return false
+  if (err.status !== 409 || err.code !== 'version_conflict') return false
+  const data = err.data as { current?: DocumentDetail } | undefined
+  return Boolean(data && data.current && typeof data.current.id === 'string')
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'same-origin',
     headers: {
+      'X-Kibinotes-Client-ID': CLIENT_ID,
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
@@ -204,13 +224,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     let message = res.statusText || 'Request failed'
+    let code: string | undefined
+    let data: unknown
     try {
-      const data = (await res.json()) as { message?: string }
-      if (data?.message) message = data.message
+      const parsed = (await res.json()) as { message?: string; code?: string }
+      data = parsed
+      if (parsed?.message) message = parsed.message
+      if (parsed?.code) code = parsed.code
     } catch {
       // ignore non-JSON error body
     }
-    throw new ApiError(res.status, message)
+    throw new ApiError(res.status, message, code, data)
   }
 
   if (res.status === 204) {
@@ -266,12 +290,17 @@ export const api = {
       request<{ documents: DocumentTreeItem[] }>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/documents`,
       ),
-    create: (workspaceId: string, parentId: string, title = 'Untitled') =>
+    create: (
+      workspaceId: string,
+      parentId: string,
+      title = 'Untitled',
+      extra?: { icon?: string; contentJson?: string; contentText?: string },
+    ) =>
       request<DocumentDetail>(
         `/api/workspaces/${encodeURIComponent(workspaceId)}/documents`,
         {
           method: 'POST',
-          body: JSON.stringify({ parentId, title }),
+          body: JSON.stringify({ parentId, title, ...(extra ?? {}) }),
         },
       ),
     get: (workspaceId: string, docId: string) =>
@@ -288,6 +317,7 @@ export const api = {
         properties?: Record<string, unknown>
         contentJson?: string
         contentText?: string
+        expectedVersion?: number
       },
       options?: { keepalive?: boolean },
     ) =>

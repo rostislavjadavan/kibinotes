@@ -100,39 +100,62 @@ export const DatabaseBlock = createReactBlockSpec(
 
       const toolbarRef = useRef<HTMLDivElement>(null)
       const titleInputRef = useRef<HTMLInputElement>(null)
+      const editingTitleRef = useRef(editingTitle)
+      editingTitleRef.current = editingTitle
 
-      const loadDatabase = useCallback(async () => {
-        if (!workspaceId || !databaseId) {
-          setLoading(false)
-          setMissing(true)
-          return
-        }
-        setLoading(true)
-        setError(null)
-        setMissing(false)
-        try {
-          const data = await api.databases.get(workspaceId, databaseId)
-          setDetail(data)
-          setTitleDraft(data.database.title)
-          setActiveViewId((prev) =>
-            prev && data.views.some((v) => v.id === prev)
-              ? prev
-              : (data.views[0]?.id ?? ''),
-          )
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 404) {
+      const loadDatabase = useCallback(
+        async (opts?: { silent?: boolean }) => {
+          if (!workspaceId || !databaseId) {
+            setLoading(false)
             setMissing(true)
-          } else {
-            setError('Failed to load database.')
+            return
           }
-        } finally {
-          setLoading(false)
-        }
-      }, [workspaceId, databaseId])
+          if (!opts?.silent) {
+            setLoading(true)
+          }
+          setError(null)
+          setMissing(false)
+          try {
+            const data = await api.databases.get(workspaceId, databaseId)
+            setDetail(data)
+            if (!editingTitleRef.current) {
+              setTitleDraft(data.database.title)
+            }
+            setActiveViewId((prev) =>
+              prev && data.views.some((v) => v.id === prev)
+                ? prev
+                : (data.views[0]?.id ?? ''),
+            )
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 404) {
+              setMissing(true)
+            } else if (!opts?.silent) {
+              setError('Failed to load database.')
+            }
+          } finally {
+            if (!opts?.silent) {
+              setLoading(false)
+            }
+          }
+        },
+        [workspaceId, databaseId],
+      )
 
       useEffect(() => {
         void loadDatabase()
       }, [loadDatabase])
+
+      useEffect(() => {
+        if (!workspaceId || !databaseId) return
+        const handleSync = (e: Event) => {
+          const detail = (e as CustomEvent<{ workspaceId?: string; databaseId?: string }>).detail
+          if (detail?.workspaceId && detail.workspaceId !== workspaceId) return
+          if (detail?.databaseId && detail.databaseId !== databaseId) return
+          void loadDatabase({ silent: true })
+        }
+        window.addEventListener('kibinotes:database-sync', handleSync)
+        return () => window.removeEventListener('kibinotes:database-sync', handleSync)
+      }, [workspaceId, databaseId, loadDatabase])
 
       useEffect(() => {
         if (editingTitle) {

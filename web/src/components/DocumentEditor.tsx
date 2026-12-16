@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
+  CopyPlus,
   Kanban,
   Link2,
   List,
   ListTree,
+  Loader2,
   RectangleHorizontal,
+  RefreshCw,
   SmilePlus,
   Table2,
+  Upload,
 } from 'lucide-react'
 import { filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from '@blocknote/core'
 import { SideMenuExtension } from '@blocknote/core/extensions'
@@ -28,6 +33,8 @@ import {
 } from '@blocknote/xl-multi-column'
 import {
   api,
+  ApiError,
+  isVersionConflictError,
   type DatabaseViewType,
   type DocumentDetail,
   type DocumentTreeItem,
@@ -43,7 +50,24 @@ import {
 import { DocumentPropertiesBar } from '@/components/database/DocumentPropertiesBar'
 import { cn } from '@/lib/utils'
 
-export type SaveState = 'saved' | 'saving' | 'unsaved' | 'error'
+export type SaveState = 'saved' | 'saving' | 'unsaved' | 'error' | 'conflict'
+
+export interface DocumentEditorController {
+  flush: () => Promise<void>
+  isDirty: () => boolean
+  getVersion: () => number
+  advanceVersion: (nextVersion: number) => boolean
+  notifyRemoteConflict: (serverDoc: DocumentDetail | null) => void
+}
+
+export interface ConflictCopyPayload {
+  title: string
+  icon: string
+  contentJson: string
+  contentText: string
+  originalDoc: DocumentDetail
+  serverDoc: DocumentDetail | null
+}
 
 // BlockNote's SuggestionMenu renders a group header every time item.group changes
 // using key={group}. Keeping identical groups contiguous ensures React never sees
@@ -116,8 +140,12 @@ interface DocumentEditorProps {
   theme: Theme
   onTitleLiveChange: (docId: string, title: string) => void
   onIconLiveChange: (docId: string, icon: string) => void
+  onDocumentSaved: (updated: DocumentDetail) => void
+  onApplyRemoteDocument: (serverDoc: DocumentDetail) => void
+  onSaveConflictCopy: (payload: ConflictCopyPayload) => Promise<void>
+  onRequestSync: () => void
   onSaveStateChange: (state: SaveState, retry?: () => void) => void
-  onRegisterFlush: (flush: () => Promise<void>) => void
+  onRegisterController: (controller: DocumentEditorController) => void
   onNavigateInternal: (path: string) => void
   onNavigateDoc: (docId: string) => void
   onCreateChild: (parentId: string) => void
@@ -131,8 +159,12 @@ export function DocumentEditor({
   theme,
   onTitleLiveChange,
   onIconLiveChange,
+  onDocumentSaved,
+  onApplyRemoteDocument,
+  onSaveConflictCopy,
+  onRequestSync,
   onSaveStateChange,
-  onRegisterFlush,
+  onRegisterController,
   onNavigateInternal,
   onNavigateDoc,
   onCreateChild,
@@ -141,6 +173,12 @@ export function DocumentEditor({
   const [title, setTitle] = useState(doc.title)
   const [icon, setIcon] = useState(doc.icon)
   const [pageLinkPickerOpen, setPageLinkPickerOpen] = useState(false)
+  const [conflict, setConflict] = useState<{
+    reason: 'modified' | 'deleted'
+    serverDoc: DocumentDetail | null
+  } | null>(null)
+  const [resolvingConflict, setResolvingConflict] = useState<'reload' | 'copy' | 'overwrite' | null>(null)
+  const [conflictError, setConflictError] = useState<string | null>(null)
   const titleInputRef = useRef<HTMLTextAreaElement>(null)
   const editorContainerRef = useRef<HTMLDivElement>(null)
   const initialContent = useMemo(() => parseInitialBlocks(doc.contentJson), [doc.contentJson])
@@ -176,6 +214,9 @@ export function DocumentEditor({
   } | null>(null)
   const timerRef = useRef<number | null>(null)
   const savingRef = useRef(false)
+  const baseVersionRef = useRef<number>(doc.version)
+  const conflictRef = useRef(conflict)
+  conflictRef.current = conflict
 
   // Auto-resize title textarea to fit wrapped lines smoothly.
   useEffect(() => {
@@ -203,6 +244,9 @@ export function DocumentEditor({
         window.clearTimeout(timerRef.current)
         timerRef.current = null
       }
+      if (conflictRef.current !== null) {
+        return
+      }
       const payload = pendingRef.current
       if (!payload) return
       pendingRef.current = null
@@ -210,28 +254,55 @@ export function DocumentEditor({
       onSaveStateChange('saving')
 
       try {
-        await api.documents.update(workspaceId, doc.id, payload, options)
+        const updated = await api.documents.update(
+          workspaceId,
+          doc.id,
+          { ...payload, expectedVersion: baseVersionRef.current },
+          options,
+        )
+        baseVersionRef.current = updated.version
         savingRef.current = false
+        onDocumentSaved(updated)
         if (!pendingRef.current) {
           onSaveStateChange('saved')
-        } else {
+        } else if (conflictRef.current === null) {
           void flushSave()
         }
-      } catch {
+      } catch (err) {
         savingRef.current = false
-        // Merge failed payload back so a retry sends everything.
+        // Merge failed payload back so a retry or conflict resolution keeps everything.
         pendingRef.current = { ...payload, ...(pendingRef.current ?? {}) }
+        if (isVersionConflictError(err)) {
+          setConflict({ reason: 'modified', serverDoc: err.data.current })
+          setConflictError(null)
+          onSaveStateChange('conflict')
+          return
+        }
+        if (
+          err instanceof ApiError &&
+          (err.status === 404 ||
+            (err.status === 400 && err.message.toLowerCase().includes('trash')))
+        ) {
+          setConflict({ reason: 'deleted', serverDoc: null })
+          setConflictError(null)
+          onSaveStateChange('conflict')
+          return
+        }
         onSaveStateChange('error', () => {
           void flushSave()
         })
       }
     },
-    [workspaceId, doc.id, onSaveStateChange],
+    [workspaceId, doc.id, onDocumentSaved, onSaveStateChange],
   )
 
   const scheduleSave = useCallback(
     (patch: { title?: string; icon?: string; contentJson?: string; contentText?: string }) => {
       pendingRef.current = { ...(pendingRef.current ?? {}), ...patch }
+      if (conflictRef.current !== null) {
+        onSaveStateChange('conflict')
+        return
+      }
       if (!savingRef.current) {
         onSaveStateChange('unsaved')
       }
@@ -245,21 +316,55 @@ export function DocumentEditor({
     [flushSave, onSaveStateChange],
   )
 
+  const advanceVersion = useCallback((nextVersion: number): boolean => {
+    if (nextVersion === baseVersionRef.current + 1) {
+      baseVersionRef.current = nextVersion
+      return true
+    }
+    if (nextVersion <= baseVersionRef.current) {
+      return true
+    }
+    return false
+  }, [])
+
+  const notifyRemoteConflict = useCallback(
+    (serverDoc: DocumentDetail | null) => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      setConflict({
+        reason: serverDoc ? 'modified' : 'deleted',
+        serverDoc,
+      })
+      setConflictError(null)
+      onSaveStateChange('conflict')
+    },
+    [onSaveStateChange],
+  )
+
   useEffect(() => {
-    onRegisterFlush(() => flushSave())
+    onRegisterController({
+      flush: () => flushSave(),
+      isDirty: () =>
+        pendingRef.current !== null || savingRef.current || conflictRef.current !== null,
+      getVersion: () => baseVersionRef.current,
+      advanceVersion,
+      notifyRemoteConflict,
+    })
     return () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current)
       }
-      if (pendingRef.current) {
+      if (pendingRef.current && conflictRef.current === null) {
         void flushSave({ keepalive: true })
       }
     }
-  }, [flushSave, onRegisterFlush])
+  }, [flushSave, advanceVersion, notifyRemoteConflict, onRegisterController])
 
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (pendingRef.current) {
+      if (pendingRef.current && conflictRef.current === null) {
         void flushSave({ keepalive: true })
       }
     }
@@ -306,8 +411,106 @@ export function DocumentEditor({
     setIcon(nextIcon)
     onIconLiveChange(doc.id, nextIcon)
     pendingRef.current = { ...(pendingRef.current ?? {}), icon: nextIcon }
+    if (conflictRef.current !== null) {
+      onSaveStateChange('conflict')
+      return
+    }
     void flushSave()
   }
+
+  const handleLoadLatest = () => {
+    if (!conflict?.serverDoc || resolvingConflict) return
+    setResolvingConflict('reload')
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    pendingRef.current = null
+    const latest = conflict.serverDoc
+    setConflict(null)
+    conflictRef.current = null
+    onSaveStateChange('saved')
+    onApplyRemoteDocument(latest)
+  }
+
+  const handleSaveConflictCopy = async () => {
+    if (!conflict || resolvingConflict) return
+    setResolvingConflict('copy')
+    setConflictError(null)
+    try {
+      const blocks = editor.document
+      const contentJson = JSON.stringify(blocks)
+      const contentText = extractPlainText(blocks)
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      pendingRef.current = null
+      const currentServerDoc = conflict.serverDoc
+      setConflict(null)
+      conflictRef.current = null
+      onSaveStateChange('saved')
+      await onSaveConflictCopy({
+        title: title.trim() || 'Untitled',
+        icon,
+        contentJson,
+        contentText,
+        originalDoc: doc,
+        serverDoc: currentServerDoc,
+      })
+    } catch (err) {
+      setConflictError(err instanceof Error ? err.message : 'Failed to save conflict copy.')
+      setResolvingConflict(null)
+    }
+  }
+
+  const handleForceOverwrite = async () => {
+    if (!conflict?.serverDoc || resolvingConflict) return
+    setResolvingConflict('overwrite')
+    setConflictError(null)
+    onSaveStateChange('saving')
+    try {
+      const blocks = editor.document
+      const contentJson = JSON.stringify(blocks)
+      const contentText = extractPlainText(blocks)
+      const normalizedTitle = title.trim() || 'Untitled'
+      const updated = await api.documents.update(workspaceId, doc.id, {
+        title: normalizedTitle,
+        icon,
+        contentJson,
+        contentText,
+        expectedVersion: conflict.serverDoc.version,
+      })
+      baseVersionRef.current = updated.version
+      pendingRef.current = null
+      setConflict(null)
+      conflictRef.current = null
+      setResolvingConflict(null)
+      onDocumentSaved(updated)
+      onSaveStateChange('saved')
+    } catch (err) {
+      setResolvingConflict(null)
+      if (isVersionConflictError(err)) {
+        setConflict({ reason: 'modified', serverDoc: err.data.current })
+        setConflictError('Updated again on another device — review and try once more.')
+        onSaveStateChange('conflict')
+        return
+      }
+      setConflictError(err instanceof Error ? err.message : 'Failed to overwrite document.')
+      onSaveStateChange('conflict')
+    }
+  }
+
+  const handleMetadataUpdated = useCallback(
+    (updated: DocumentDetail) => {
+      if (advanceVersion(updated.version)) {
+        onDocumentSaved(updated)
+      } else {
+        onRequestSync()
+      }
+    },
+    [advanceVersion, onDocumentSaved, onRequestSync],
+  )
 
   const handleEditorChange = () => {
     const blocks = editor.document
@@ -476,13 +679,82 @@ export function DocumentEditor({
   const hasIcon = hasCustomIcon(icon)
 
   return (
-    <div
-      className={cn(
-        'mx-auto w-full px-6 pb-28 pt-10 transition-[max-width] duration-150 sm:pt-14 md:pt-16',
-        doc.fullWidth ? 'max-w-full sm:px-10 md:px-14' : 'max-w-[900px] sm:px-14 md:px-20',
-      )}
-    >
-      <div className="group/header mb-6">
+      <div
+        className={cn(
+          'mx-auto w-full px-6 pb-28 pt-10 transition-[max-width] duration-150 sm:pt-14 md:pt-16',
+          doc.fullWidth ? 'max-w-full sm:px-10 md:px-14' : 'max-w-[900px] sm:px-14 md:px-20',
+        )}
+      >
+        {conflict && (
+          <div
+            role="alert"
+            className="mb-6 rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-[13px] text-foreground"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0 flex-1 space-y-2.5">
+                <div>
+                  <p className="font-medium text-foreground">
+                    {conflict.reason === 'deleted'
+                      ? 'This page was moved to Trash on another device.'
+                      : 'This page was updated on another device.'}
+                  </p>
+                  <p className="mt-0.5 text-[12px] text-muted-foreground">
+                    {conflict.reason === 'deleted'
+                      ? 'Autosave is paused so your local edits are safe. Save them as a new page to keep them.'
+                      : 'Autosave is paused to prevent overwriting newer changes. Choose how to resolve this conflict.'}
+                  </p>
+                  {conflictError && (
+                    <p className="mt-1 text-[12px] text-destructive">{conflictError}</p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {conflict.reason === 'modified' && conflict.serverDoc && (
+                    <button
+                      type="button"
+                      disabled={resolvingConflict !== null}
+                      onClick={handleLoadLatest}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-foreground px-2.5 py-1.5 text-[12.5px] font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className="size-3.5" />
+                      Load latest
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={resolvingConflict !== null}
+                    onClick={() => void handleSaveConflictCopy()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
+                  >
+                    {resolvingConflict === 'copy' ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <CopyPlus className="size-3.5" />
+                    )}
+                    Save my edits as a copy
+                  </button>
+                  {conflict.reason === 'modified' && conflict.serverDoc && (
+                    <button
+                      type="button"
+                      disabled={resolvingConflict !== null}
+                      onClick={() => void handleForceOverwrite()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-transparent px-2.5 py-1.5 text-[12.5px] font-medium text-amber-800 transition-colors hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-300 cursor-pointer"
+                    >
+                      {resolvingConflict === 'overwrite' ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="size-3.5" />
+                      )}
+                      Overwrite with mine
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="group/header mb-6">
         {hasIcon ? (
           <div className="mb-3">
             <IconPicker value={icon} onSelect={handleIconSelect}>
@@ -504,7 +776,7 @@ export function DocumentEditor({
                 aria-label="Add icon"
                 className="-ml-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground opacity-0 transition-opacity hover:bg-accent/80 hover:text-foreground hover:opacity-100 group-hover/header:opacity-100 focus-visible:opacity-100 cursor-pointer"
               >
-                <SmilePlus className="h-3.5 w-3.5" />
+                <SmilePlus className="size-3.5" />
                 Add icon
               </button>
             </IconPicker>
@@ -535,6 +807,7 @@ export function DocumentEditor({
           databaseContext={doc.databaseContext}
           initialValues={doc.properties ?? {}}
           onNavigateDoc={onNavigateDoc}
+          onDocumentUpdated={handleMetadataUpdated}
         />
       )}
       <div ref={editorContainerRef} className="kibinotes-editor">

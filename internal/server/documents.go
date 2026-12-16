@@ -24,6 +24,8 @@ func mapDocumentError(err error) error {
 		errors.Is(err, documents.ErrInvalidInput),
 		errors.Is(err, documents.ErrInTrash):
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	case errors.Is(err, documents.ErrConflict):
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
 	default:
 		return err
 	}
@@ -81,13 +83,14 @@ func (a *App) handleGetDocument(c echo.Context) error {
 
 func (a *App) handleUpdateDocument(c echo.Context) error {
 	var input struct {
-		Title       *string         `json:"title"`
-		Icon        *string         `json:"icon"`
-		FullWidth   *bool           `json:"fullWidth"`
-		Properties  map[string]any  `json:"properties"`
-		ContentJSON *string         `json:"contentJson"`
-		Blocks      json.RawMessage `json:"blocks"`
-		ContentText *string         `json:"contentText"`
+		Title           *string         `json:"title"`
+		Icon            *string         `json:"icon"`
+		FullWidth       *bool           `json:"fullWidth"`
+		Properties      map[string]any  `json:"properties"`
+		ContentJSON     *string         `json:"contentJson"`
+		Blocks          json.RawMessage `json:"blocks"`
+		ContentText     *string         `json:"contentText"`
+		ExpectedVersion *int            `json:"expectedVersion"`
 	}
 	if err := c.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
@@ -101,14 +104,23 @@ func (a *App) handleUpdateDocument(c echo.Context) error {
 
 	user := currentUser(c)
 	doc, err := a.documents.Update(c.Request().Context(), user.ID, c.Param("workspaceId"), c.Param("docId"), documents.UpdateInput{
-		Title:       input.Title,
-		Icon:        input.Icon,
-		FullWidth:   input.FullWidth,
-		Properties:  input.Properties,
-		ContentJSON: contentJSON,
-		ContentText: input.ContentText,
+		Title:           input.Title,
+		Icon:            input.Icon,
+		FullWidth:       input.FullWidth,
+		Properties:      input.Properties,
+		ContentJSON:     contentJSON,
+		ContentText:     input.ContentText,
+		ExpectedVersion: input.ExpectedVersion,
 	})
 	if err != nil {
+		var conflictErr *documents.ConflictError
+		if errors.As(err, &conflictErr) {
+			return c.JSON(http.StatusConflict, map[string]any{
+				"message": conflictErr.Error(),
+				"code":    "version_conflict",
+				"current": conflictErr.Current,
+			})
+		}
 		return mapDocumentError(err)
 	}
 	return c.JSON(http.StatusOK, doc)

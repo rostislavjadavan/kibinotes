@@ -224,3 +224,98 @@ func TestDocumentsTreeMoveCyclesDeleteAndSearch(t *testing.T) {
 		t.Fatalf("expected only docFresh left in trash, got %+v (err=%v)", trash, err)
 	}
 }
+
+func TestDocumentOptimisticConcurrency(t *testing.T) {
+	ctx := context.Background()
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+	if err := db.Migrate(ctx, conn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	authSvc := auth.NewService(conn)
+	docs := documents.NewRepository(conn)
+
+	alice, err := authSvc.Signup(ctx, "alice", "password123")
+	if err != nil {
+		t.Fatalf("signup: %v", err)
+	}
+	wsID := alice.DefaultWorkspaceID
+	rootID := alice.DefaultDocumentID
+
+	doc, err := docs.Create(ctx, alice.User.ID, wsID, rootID, "Notes")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if doc.Version != 1 {
+		t.Fatalf("expected initial version 1, got %d", doc.Version)
+	}
+
+	// Matching expectedVersion succeeds and increments version.
+	v1 := 1
+	homeTitle := "Home Edit"
+	homeJSON := `[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"from home"}]}]`
+	updated, err := docs.Update(ctx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		Title:           &homeTitle,
+		ContentJSON:     &homeJSON,
+		ExpectedVersion: &v1,
+	})
+	if err != nil {
+		t.Fatalf("expected update with version 1 to succeed: %v", err)
+	}
+	if updated.Version != 2 {
+		t.Fatalf("expected version 2 after update, got %d", updated.Version)
+	}
+
+	// Stale expectedVersion (still 1 from another computer) fails with ConflictError carrying latest doc.
+	officeTitle := "Office Stale Edit"
+	officeJSON := `[{"id":"b2","type":"paragraph","content":[{"type":"text","text":"from office"}]}]`
+	_, err = docs.Update(ctx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		Title:           &officeTitle,
+		ContentJSON:     &officeJSON,
+		ExpectedVersion: &v1,
+	})
+	if !errors.Is(err, documents.ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale version, got %v", err)
+	}
+	var conflictErr *documents.ConflictError
+	if !errors.As(err, &conflictErr) {
+		t.Fatalf("expected *documents.ConflictError, got %T", err)
+	}
+	if conflictErr.Current.Version != 2 || conflictErr.Current.Title != "Home Edit" {
+		t.Fatalf("expected conflict current doc v2 'Home Edit', got %+v", conflictErr.Current)
+	}
+
+	// Confirm the DB row was NOT overwritten.
+	reloaded, err := docs.Get(ctx, alice.User.ID, wsID, doc.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.Version != 2 || reloaded.Title != "Home Edit" {
+		t.Fatalf("expected DB row untouched after conflict, got %+v", reloaded)
+	}
+
+	// Invalid expectedVersion (< 1) fails with ErrInvalidInput.
+	badVersion := 0
+	if _, err := docs.Update(ctx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		Title:           &officeTitle,
+		ExpectedVersion: &badVersion,
+	}); !errors.Is(err, documents.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for expectedVersion=0, got %v", err)
+	}
+
+	// Update without expectedVersion still succeeds and increments version (REST/MCP compatibility).
+	agentTitle := "Agent Edit"
+	updated3, err := docs.Update(ctx, alice.User.ID, wsID, doc.ID, documents.UpdateInput{
+		Title: &agentTitle,
+	})
+	if err != nil {
+		t.Fatalf("update without expectedVersion: %v", err)
+	}
+	if updated3.Version != 3 {
+		t.Fatalf("expected version 3, got %d", updated3.Version)
+	}
+}

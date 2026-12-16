@@ -44,6 +44,7 @@ CREATE TABLE documents (
     content_json    TEXT NOT NULL DEFAULT '[]',
     content_text    TEXT NOT NULL DEFAULT '',
     position        INTEGER NOT NULL DEFAULT 0,
+    version         INTEGER NOT NULL DEFAULT 1,
     deleted_at      TEXT,
     created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -144,3 +145,4 @@ CREATE VIRTUAL TABLE documents_fts USING fts5(
 | `5` | `add_api_keys` | Adds `api_keys` (SHA-256 hashed Bearer keys with API/MCP, read/write, and all-workspaces flags) and `api_key_workspaces` join table |
 | `6` | `add_databases` | Adds `databases`, `database_properties`, `database_views`, and `documents.full_width`, `documents.database_id`, `documents.properties_json` |
 | `7` | `database_show_title_and_drop_gallery` | Adds `databases.show_title` (`1` default) and narrows `database_views.type` to `table`, `list`, `board` |
+| `8` | `add_document_version` | Adds `documents.version INTEGER NOT NULL DEFAULT 1` for optimistic concurrency conflict detection |

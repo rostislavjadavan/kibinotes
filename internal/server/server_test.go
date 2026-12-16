@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"kibinotes/internal/apikeys"
 	"kibinotes/internal/auth"
@@ -752,5 +754,206 @@ func TestDatabasesHTTPFlow(t *testing.T) {
 	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/databases/"+dbID, nil, cookies)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after database delete, got %d", rec.Code)
+	}
+}
+
+func TestDocumentConflictAndWorkspaceSSE(t *testing.T) {
+	h := newTestServer(t)
+
+	// Sign up Alice and Bob.
+	rec := doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "alice",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("alice signup: %d %s", rec.Code, rec.Body.String())
+	}
+	aliceCookies := rec.Result().Cookies()
+	var aliceSignup struct {
+		DefaultWorkspaceID string `json:"defaultWorkspaceId"`
+		DefaultDocumentID  string `json:"defaultDocumentId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceSignup)
+
+	rec = doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "bob",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("bob signup: %d %s", rec.Code, rec.Body.String())
+	}
+	bobCookies := rec.Result().Cookies()
+
+	wsID := aliceSignup.DefaultWorkspaceID
+	docID := aliceSignup.DefaultDocumentID
+
+	// Unauthenticated SSE -> 401.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/events", nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated SSE, got %d", rec.Code)
+	}
+
+	// Bob cannot subscribe to Alice's workspace SSE -> 404.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+wsID+"/events", nil, bobCookies)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-user SSE, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Start a real httptest.Server to stream SSE cleanly.
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	streamCtx, cancelStream := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelStream()
+
+	sseReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ts.URL+"/api/workspaces/"+wsID+"/events?clientId=tab-office", nil)
+	if err != nil {
+		t.Fatalf("new sse req: %v", err)
+	}
+	for _, ck := range aliceCookies {
+		sseReq.AddCookie(ck)
+	}
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("connect sse: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on SSE stream, got %d", sseResp.StatusCode)
+	}
+	if !strings.Contains(sseResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected text/event-stream, got %q", sseResp.Header.Get("Content-Type"))
+	}
+
+	type sseFrame struct {
+		event string
+		data  string
+	}
+	frames := make(chan sseFrame, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		var cur sseFrame
+		for scanner.Scan() {
+			line := scanner.Text()
+			if line == "" {
+				if cur.event != "" || cur.data != "" {
+					frames <- cur
+					cur = sseFrame{}
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "event: ") {
+				cur.event = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") {
+				cur.data = strings.TrimPrefix(line, "data: ")
+			}
+		}
+	}()
+
+	// First frame must be "connected".
+	select {
+	case f := <-frames:
+		if f.event != "connected" {
+			t.Fatalf("expected connected frame, got %+v", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SSE connected frame")
+	}
+
+	// Home computer (tab-home) updates document from v1 -> v2.
+	patchReqBody, _ := json.Marshal(map[string]any{
+		"title":           "Updated At Home",
+		"expectedVersion": 1,
+	})
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/workspaces/"+wsID+"/documents/"+docID, bytes.NewReader(patchReqBody))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchReq.Header.Set("X-Kibinotes-Client-ID", "tab-home")
+	for _, ck := range aliceCookies {
+		patchReq.AddCookie(ck)
+	}
+	patchResp, err := http.DefaultClient.Do(patchReq)
+	if err != nil {
+		t.Fatalf("home patch: %v", err)
+	}
+	patchResp.Body.Close()
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for home patch, got %d", patchResp.StatusCode)
+	}
+
+	// Office tab receives document.updated with version 2.
+	select {
+	case f := <-frames:
+		if f.event != "document.updated" {
+			t.Fatalf("expected document.updated, got %+v", f)
+		}
+		var evt struct {
+			DocumentID string `json:"documentId"`
+			Version    int    `json:"version"`
+		}
+		if err := json.Unmarshal([]byte(f.data), &evt); err != nil {
+			t.Fatalf("decode sse event: %v", err)
+		}
+		if evt.DocumentID != docID || evt.Version != 2 {
+			t.Fatalf("unexpected sse payload: %+v", evt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for document.updated SSE event")
+	}
+
+	// Office tab attempts a stale save with expectedVersion=1 -> 409 Conflict with latest doc!
+	staleBody, _ := json.Marshal(map[string]any{
+		"title":           "Stale Office Overwrite",
+		"expectedVersion": 1,
+	})
+	staleReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/workspaces/"+wsID+"/documents/"+docID, bytes.NewReader(staleBody))
+	staleReq.Header.Set("Content-Type", "application/json")
+	staleReq.Header.Set("X-Kibinotes-Client-ID", "tab-office")
+	for _, ck := range aliceCookies {
+		staleReq.AddCookie(ck)
+	}
+	staleResp, err := http.DefaultClient.Do(staleReq)
+	if err != nil {
+		t.Fatalf("stale patch: %v", err)
+	}
+	var conflictResp struct {
+		Code    string             `json:"code"`
+		Current documents.Document `json:"current"`
+	}
+	_ = json.NewDecoder(staleResp.Body).Decode(&conflictResp)
+	staleResp.Body.Close()
+	if staleResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict, got %d", staleResp.StatusCode)
+	}
+	if conflictResp.Code != "version_conflict" || conflictResp.Current.Version != 2 || conflictResp.Current.Title != "Updated At Home" {
+		t.Fatalf("unexpected 409 payload: %+v", conflictResp)
+	}
+
+	// Office tab resolves with expectedVersion=2 -> 200 OK (v3), and does NOT get its own event echoed back.
+	resolveBody, _ := json.Marshal(map[string]any{
+		"title":           "Resolved Office Edit",
+		"expectedVersion": 2,
+	})
+	resolveReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/workspaces/"+wsID+"/documents/"+docID, bytes.NewReader(resolveBody))
+	resolveReq.Header.Set("Content-Type", "application/json")
+	resolveReq.Header.Set("X-Kibinotes-Client-ID", "tab-office")
+	for _, ck := range aliceCookies {
+		resolveReq.AddCookie(ck)
+	}
+	resolveResp, err := http.DefaultClient.Do(resolveReq)
+	if err != nil {
+		t.Fatalf("resolve patch: %v", err)
+	}
+	var resolvedDoc documents.Document
+	_ = json.NewDecoder(resolveResp.Body).Decode(&resolvedDoc)
+	resolveResp.Body.Close()
+	if resolveResp.StatusCode != http.StatusOK || resolvedDoc.Version != 3 {
+		t.Fatalf("expected 200 v3 on resolve, got %d v=%d", resolveResp.StatusCode, resolvedDoc.Version)
+	}
+
+	select {
+	case f := <-frames:
+		t.Fatalf("did not expect tab-office to receive its own SSE echo: %+v", f)
+	case <-time.After(150 * time.Millisecond):
 	}
 }

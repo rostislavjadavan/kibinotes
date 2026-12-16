@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"kibinotes/internal/blocks"
+	"kibinotes/internal/events"
 
 	"github.com/google/uuid"
 )
@@ -149,11 +150,22 @@ type UpdateRowInput struct {
 }
 
 type Repository struct {
-	db *sql.DB
+	db     *sql.DB
+	events events.Publisher
 }
 
 func NewRepository(db *sql.DB) *Repository {
 	return &Repository{db: db}
+}
+
+func (r *Repository) SetEventPublisher(pub events.Publisher) {
+	r.events = pub
+}
+
+func (r *Repository) publish(ctx context.Context, evt events.Event) {
+	if r.events != nil {
+		r.events.Publish(ctx, evt)
+	}
 }
 
 type querier interface {
@@ -301,6 +313,12 @@ func (r *Repository) Create(ctx context.Context, ownerID, workspaceID string, in
 	if err := tx.Commit(); err != nil {
 		return Detail{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  dbID,
+		DocumentID:  docID,
+	})
 	return detail, nil
 }
 
@@ -420,6 +438,12 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, databaseI
 	if err := tx.Commit(); err != nil {
 		return Database{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+		DocumentID:  updated.DocumentID,
+	})
 	return updated, nil
 }
 
@@ -452,7 +476,7 @@ func (r *Repository) Delete(ctx context.Context, ownerID, workspaceID, databaseI
 
 	if _, err := tx.ExecContext(
 		ctx,
-		`UPDATE documents SET deleted_at = ?, updated_at = CURRENT_TIMESTAMP
+		`UPDATE documents SET deleted_at = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
 		 WHERE workspace_id = ? AND database_id = ? AND deleted_at IS NULL`,
 		now, workspaceID, databaseID,
 	); err != nil {
@@ -468,7 +492,19 @@ func (r *Repository) Delete(ctx context.Context, ownerID, workspaceID, databaseI
 		return fmt.Errorf("soft delete database: %w", err)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
+	r.publish(ctx, events.Event{
+		Type:        events.TypeTrashChanged,
+		WorkspaceID: workspaceID,
+	})
+	return nil
 }
 
 func (r *Repository) CreateProperty(ctx context.Context, ownerID, workspaceID, databaseID string, input CreatePropertyInput) (Property, error) {
@@ -562,6 +598,11 @@ func (r *Repository) CreateProperty(ctx context.Context, ownerID, workspaceID, d
 	if err := tx.Commit(); err != nil {
 		return Property{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
 	return prop, nil
 }
 
@@ -634,6 +675,11 @@ func (r *Repository) UpdateProperty(ctx context.Context, ownerID, workspaceID, d
 	if err := tx.Commit(); err != nil {
 		return Property{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
 	return updated, nil
 }
 
@@ -678,7 +724,15 @@ func (r *Repository) DeleteProperty(ctx context.Context, ownerID, workspaceID, d
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
+	return nil
 }
 
 func (r *Repository) ReorderProperties(ctx context.Context, ownerID, workspaceID, databaseID string, orderedIDs []string) error {
@@ -727,7 +781,15 @@ func (r *Repository) ReorderProperties(ctx context.Context, ownerID, workspaceID
 			return fmt.Errorf("reorder property: %w", err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
+	return nil
 }
 
 func (r *Repository) CreateView(ctx context.Context, ownerID, workspaceID, databaseID string, input CreateViewInput) (View, error) {
@@ -806,6 +868,11 @@ func (r *Repository) CreateView(ctx context.Context, ownerID, workspaceID, datab
 	if err := tx.Commit(); err != nil {
 		return View{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
 	return view, nil
 }
 
@@ -876,6 +943,11 @@ func (r *Repository) UpdateView(ctx context.Context, ownerID, workspaceID, datab
 	if err := tx.Commit(); err != nil {
 		return View{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
 	return updated, nil
 }
 
@@ -932,7 +1004,15 @@ func (r *Repository) DeleteView(ctx context.Context, ownerID, workspaceID, datab
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+	})
+	return nil
 }
 
 func (r *Repository) CreateRow(ctx context.Context, ownerID, workspaceID, databaseID string, input CreateRowInput) (Row, error) {
@@ -1013,6 +1093,12 @@ func (r *Repository) CreateRow(ctx context.Context, ownerID, workspaceID, databa
 	if err := tx.Commit(); err != nil {
 		return Row{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+		DocumentID:  row.ID,
+	})
 	return row, nil
 }
 
@@ -1081,7 +1167,7 @@ func (r *Repository) UpdateRow(ctx context.Context, ownerID, workspaceID, databa
 	if _, err := tx.ExecContext(
 		ctx,
 		`UPDATE documents
-		 SET title = ?, icon = ?, properties_json = ?, updated_at = CURRENT_TIMESTAMP
+		 SET title = ?, icon = ?, properties_json = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND workspace_id = ? AND database_id = ?`,
 		title, icon, string(propsBytes), rowID, workspaceID, databaseID,
 	); err != nil {
@@ -1119,9 +1205,25 @@ func (r *Repository) UpdateRow(ctx context.Context, ownerID, workspaceID, databa
 	if err != nil {
 		return Row{}, err
 	}
+	var rowVersion int
+	_ = tx.QueryRowContext(ctx, `SELECT version FROM documents WHERE id = ? AND workspace_id = ?`, rowID, workspaceID).Scan(&rowVersion)
+
 	if err := tx.Commit(); err != nil {
 		return Row{}, err
 	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+		DocumentID:  rowID,
+		Version:     rowVersion,
+	})
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentUpdated,
+		WorkspaceID: workspaceID,
+		DocumentID:  rowID,
+		Version:     rowVersion,
+	})
 	return updated, nil
 }
 
@@ -1155,7 +1257,7 @@ func (r *Repository) DeleteRow(ctx context.Context, ownerID, workspaceID, databa
 
 	if _, err := tx.ExecContext(
 		ctx,
-		`UPDATE documents SET deleted_at = ?, updated_at = CURRENT_TIMESTAMP
+		`UPDATE documents SET deleted_at = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ? AND workspace_id = ? AND database_id = ? AND deleted_at IS NULL`,
 		now, rowID, workspaceID, databaseID,
 	); err != nil {
@@ -1176,7 +1278,21 @@ func (r *Repository) DeleteRow(ctx context.Context, ownerID, workspaceID, databa
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDatabaseUpdated,
+		WorkspaceID: workspaceID,
+		DatabaseID:  databaseID,
+		DocumentID:  rowID,
+	})
+	r.publish(ctx, events.Event{
+		Type:        events.TypeDocumentDeleted,
+		WorkspaceID: workspaceID,
+		DocumentID:  rowID,
+	})
+	return nil
 }
 
 func loadDetail(ctx context.Context, q querier, workspaceID, databaseID string) (Detail, error) {

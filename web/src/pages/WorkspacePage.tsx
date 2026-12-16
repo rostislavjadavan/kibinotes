@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
   ChevronRight,
   Database,
@@ -11,6 +12,7 @@ import {
   PanelLeft,
   PanelLeftClose,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Trash2,
@@ -18,6 +20,7 @@ import {
 import {
   api,
   ApiError,
+  CLIENT_ID,
   type DocumentDetail,
   type DocumentTreeItem,
   type User,
@@ -25,7 +28,12 @@ import {
 } from '@/api/client'
 import { WorkspaceSwitcher } from '@/components/WorkspaceSwitcher'
 import { DocumentTree } from '@/components/DocumentTree'
-import { DocumentEditor, type SaveState } from '@/components/DocumentEditor'
+import {
+  DocumentEditor,
+  type ConflictCopyPayload,
+  type DocumentEditorController,
+  type SaveState,
+} from '@/components/DocumentEditor'
 import { DocumentIcon } from '@/components/DocumentIcon'
 import { QuickSearchModal } from '@/components/QuickSearchModal'
 import { TrashModal } from '@/components/TrashModal'
@@ -57,12 +65,16 @@ export function WorkspacePage({
   navigateRef.current = navigate
   const docIdRef = useRef(docId)
   docIdRef.current = docId
+  const workspaceIdRef = useRef(workspaceId)
+  workspaceIdRef.current = workspaceId
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [treeItems, setTreeItems] = useState<DocumentTreeItem[]>([])
   const [activeDoc, setActiveDoc] = useState<DocumentDetail | null>(null)
+  const [docEpoch, setDocEpoch] = useState(0)
   const [loadingDoc, setLoadingDoc] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [syncNotice, setSyncNotice] = useState<string | null>(null)
 
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
@@ -73,7 +85,21 @@ export function WorkspacePage({
   const [userSettingsOpen, setUserSettingsOpen] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const retrySaveRef = useRef<(() => void) | undefined>(undefined)
-  const flushEditorRef = useRef<() => Promise<void>>(async () => {})
+  const editorCtrlRef = useRef<DocumentEditorController>({
+    flush: async () => {},
+    isDirty: () => false,
+    getVersion: () => 0,
+    advanceVersion: () => true,
+    notifyRemoteConflict: () => {},
+  })
+  const activeDocRef = useRef<DocumentDetail | null>(null)
+  activeDocRef.current = activeDoc
+  const treeItemsRef = useRef<DocumentTreeItem[]>([])
+  treeItemsRef.current = treeItems
+  const mainScrollRef = useRef<HTMLElement>(null)
+  const syncNoticeTimerRef = useRef<number | null>(null)
+  const lastCatchUpSyncAtRef = useRef(0)
+  const docSyncInFlightRef = useRef(false)
 
   const activeWorkspace = useMemo(
     () => workspaces.find((w) => w.id === workspaceId) ?? null,
@@ -103,6 +129,7 @@ export function WorkspacePage({
         title: activeDoc.title,
         icon: activeDoc.icon,
         position: activeDoc.position,
+        version: activeDoc.version,
         updatedAt: activeDoc.updatedAt,
       })
       current = activeDoc.parentId ? byId.get(activeDoc.parentId) : undefined
@@ -168,6 +195,294 @@ export function WorkspacePage({
     setTreeItems(res.documents)
     return res.documents
   }, [])
+
+  const showSyncNotice = useCallback((message: string) => {
+    setSyncNotice(message)
+    if (syncNoticeTimerRef.current !== null) {
+      window.clearTimeout(syncNoticeTimerRef.current)
+    }
+    syncNoticeTimerRef.current = window.setTimeout(() => {
+      setSyncNotice(null)
+      syncNoticeTimerRef.current = null
+    }, 3500)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (syncNoticeTimerRef.current !== null) {
+        window.clearTimeout(syncNoticeTimerRef.current)
+      }
+    }
+  }, [])
+
+  const applyRemoteDocument = useCallback(
+    (serverDoc: DocumentDetail, withNotice = true) => {
+      const prevScrollTop = mainScrollRef.current?.scrollTop ?? 0
+      setActiveDoc(serverDoc)
+      setTreeItems((prev) =>
+        prev.map((item) =>
+          item.id === serverDoc.id
+            ? {
+                ...item,
+                title: serverDoc.title,
+                icon: serverDoc.icon,
+                version: serverDoc.version,
+                updatedAt: serverDoc.updatedAt,
+              }
+            : item,
+        ),
+      )
+      setSaveState('saved')
+      setDocEpoch((n) => n + 1)
+      if (withNotice) {
+        showSyncNotice('Synced latest changes')
+      }
+      window.requestAnimationFrame(() => {
+        if (mainScrollRef.current) {
+          mainScrollRef.current.scrollTop = prevScrollTop
+        }
+      })
+    },
+    [showSyncNotice],
+  )
+
+  const syncWorkspace = useCallback(
+    async (opts: {
+      refreshTree?: boolean
+      refreshDoc?: boolean
+      refreshTrash?: boolean
+      refreshDatabases?: boolean
+      databaseId?: string
+      docVersionHint?: number
+    }) => {
+      const wsId = workspaceIdRef.current
+      if (!wsId) return
+
+      if (opts.refreshTree) {
+        void loadTree(wsId).catch(() => {
+          // ignore transient sync error
+        })
+      }
+
+      if (opts.refreshTrash) {
+        void api.trash
+          .list(wsId)
+          .then((res) => {
+            if (workspaceIdRef.current === wsId) {
+              setTrashCount(res.documents.length)
+            }
+          })
+          .catch(() => {
+            // ignore transient trash sync error
+          })
+      }
+
+      if (opts.refreshDatabases) {
+        window.dispatchEvent(
+          new CustomEvent('kibinotes:database-sync', {
+            detail: { workspaceId: wsId, databaseId: opts.databaseId },
+          }),
+        )
+      }
+
+      if (opts.refreshDoc) {
+        const currentDocId = docIdRef.current
+        const currentDoc = activeDocRef.current
+        if (!currentDocId || !currentDoc || currentDoc.id !== currentDocId) {
+          return
+        }
+        const localVersion = editorCtrlRef.current.getVersion()
+        const dirty = editorCtrlRef.current.isDirty()
+        if (
+          opts.docVersionHint !== undefined &&
+          opts.docVersionHint > 0 &&
+          opts.docVersionHint <= localVersion &&
+          !dirty
+        ) {
+          return
+        }
+        if (docSyncInFlightRef.current) return
+        docSyncInFlightRef.current = true
+        try {
+          const latest = await api.documents.get(wsId, currentDocId)
+          if (workspaceIdRef.current !== wsId || docIdRef.current !== currentDocId) {
+            return
+          }
+          if (latest.version > editorCtrlRef.current.getVersion()) {
+            if (!editorCtrlRef.current.isDirty()) {
+              applyRemoteDocument(latest, true)
+            } else {
+              editorCtrlRef.current.notifyRemoteConflict(latest)
+            }
+          }
+        } catch (err) {
+          if (workspaceIdRef.current !== wsId || docIdRef.current !== currentDocId) {
+            return
+          }
+          if (err instanceof ApiError && err.status === 401) {
+            navigateRef.current('/login', { replace: true })
+            return
+          }
+          if (err instanceof ApiError && err.status === 404) {
+            if (!editorCtrlRef.current.isDirty()) {
+              const updatedTree = await loadTree(wsId).catch(() => treeItemsRef.current)
+              void api.trash
+                .list(wsId)
+                .then((res) => setTrashCount(res.documents.length))
+                .catch(() => {})
+              const fallbackId =
+                (currentDoc.parentId &&
+                updatedTree.some((i) => i.id === currentDoc.parentId)
+                  ? currentDoc.parentId
+                  : updatedTree.find((i) => i.isRoot)?.id) ??
+                activeWorkspaceRef.current?.rootDocumentId
+              if (fallbackId && fallbackId !== currentDocId) {
+                navigateRef.current(`/w/${wsId}/d/${fallbackId}`, { replace: true })
+              }
+              showSyncNotice('Page was moved to Trash on another device')
+            } else {
+              editorCtrlRef.current.notifyRemoteConflict(null)
+            }
+          }
+        } finally {
+          docSyncInFlightRef.current = false
+        }
+      }
+    },
+    [applyRemoteDocument, loadTree, showSyncNotice],
+  )
+
+  // Live SSE sync stream per active workspace.
+  useEffect(() => {
+    if (!workspaceId || typeof EventSource === 'undefined') return
+    const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/events?clientId=${encodeURIComponent(CLIENT_ID)}`
+    const es = new EventSource(url)
+    let connectedOnce = false
+
+    const parsePayload = (e: Event): { documentId?: string; databaseId?: string; version?: number } => {
+      try {
+        return JSON.parse((e as MessageEvent).data) as {
+          documentId?: string
+          databaseId?: string
+          version?: number
+        }
+      } catch {
+        return {}
+      }
+    }
+
+    const isDocOrAncestorOfActive = (targetDocId?: string): boolean => {
+      const activeId = docIdRef.current
+      if (!targetDocId || !activeId) return false
+      if (targetDocId === activeId) return true
+      const byId = new Map(treeItemsRef.current.map((i) => [i.id, i]))
+      let cur = byId.get(activeId)
+      if (!cur && activeDocRef.current?.id === activeId && activeDocRef.current.parentId) {
+        cur = byId.get(activeDocRef.current.parentId)
+      }
+      let guard = 0
+      while (cur && guard < 64) {
+        if (cur.id === targetDocId) return true
+        cur = cur.parentId ? byId.get(cur.parentId) : undefined
+        guard++
+      }
+      return false
+    }
+
+    es.addEventListener('connected', () => {
+      if (connectedOnce) {
+        void syncWorkspace({
+          refreshTree: true,
+          refreshDoc: true,
+          refreshTrash: true,
+          refreshDatabases: true,
+        })
+      }
+      connectedOnce = true
+    })
+
+    es.addEventListener('document.created', () => {
+      void syncWorkspace({ refreshTree: true })
+    })
+
+    es.addEventListener('document.moved', () => {
+      void syncWorkspace({ refreshTree: true })
+    })
+
+    es.addEventListener('document.updated', (e) => {
+      const data = parsePayload(e)
+      const isCurrentDoc = Boolean(data.documentId && data.documentId === docIdRef.current)
+      void syncWorkspace({
+        refreshTree: true,
+        refreshDoc: isCurrentDoc,
+        docVersionHint: data.version,
+      })
+    })
+
+    es.addEventListener('document.deleted', (e) => {
+      const data = parsePayload(e)
+      void syncWorkspace({
+        refreshTree: true,
+        refreshTrash: true,
+        refreshDoc: isDocOrAncestorOfActive(data.documentId),
+      })
+    })
+
+    es.addEventListener('document.restored', () => {
+      void syncWorkspace({ refreshTree: true, refreshTrash: true })
+    })
+
+    es.addEventListener('trash.changed', () => {
+      void syncWorkspace({ refreshTrash: true })
+    })
+
+    es.addEventListener('database.updated', (e) => {
+      const data = parsePayload(e)
+      const current = activeDocRef.current
+      const touchesActiveRow =
+        (Boolean(data.databaseId) && current?.databaseId === data.databaseId) ||
+        (Boolean(data.documentId) && data.documentId === docIdRef.current)
+      void syncWorkspace({
+        refreshDatabases: true,
+        databaseId: data.databaseId,
+        refreshDoc: touchesActiveRow,
+        docVersionHint: data.version,
+      })
+    })
+
+    return () => {
+      es.close()
+    }
+  }, [workspaceId, syncWorkspace])
+
+  // Catch-up sync whenever returning to the tab, focusing the window, or reconnecting online.
+  useEffect(() => {
+    if (!workspaceId) return
+    const triggerCatchUpSync = () => {
+      const now = Date.now()
+      if (now - lastCatchUpSyncAtRef.current < 800) return
+      lastCatchUpSyncAtRef.current = now
+      void syncWorkspace({
+        refreshTree: true,
+        refreshDoc: true,
+        refreshTrash: true,
+        refreshDatabases: true,
+      })
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerCatchUpSync()
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('focus', triggerCatchUpSync)
+    window.addEventListener('online', triggerCatchUpSync)
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility)
+      window.removeEventListener('focus', triggerCatchUpSync)
+      window.removeEventListener('online', triggerCatchUpSync)
+    }
+  }, [workspaceId, syncWorkspace])
 
   // Load document tree ONLY when workspaceId changes (never on doc-to-doc navigation).
   useEffect(() => {
@@ -252,7 +567,7 @@ export function WorkspacePage({
 
   const navigateToDoc = useCallback(
     async (targetWorkspaceId: string, targetDocId: string) => {
-      await flushEditorRef.current()
+      await editorCtrlRef.current.flush()
       navigate(`/w/${targetWorkspaceId}/d/${targetDocId}`)
       if (window.innerWidth < 768) {
         setSidebarOpen(false)
@@ -263,7 +578,7 @@ export function WorkspacePage({
 
   const navigateToInternalPath = useCallback(
     async (path: string) => {
-      await flushEditorRef.current()
+      await editorCtrlRef.current.flush()
       navigate(path)
       if (window.innerWidth < 768) {
         setSidebarOpen(false)
@@ -275,7 +590,7 @@ export function WorkspacePage({
   const handleCreateChild = useCallback(
     async (parentId: string) => {
       if (!workspaceId) return
-      await flushEditorRef.current()
+      await editorCtrlRef.current.flush()
       try {
         const created = await api.documents.create(workspaceId, parentId, 'Untitled')
         await loadTree(workspaceId)
@@ -303,7 +618,7 @@ export function WorkspacePage({
       })()
 
       if (!isActiveInSubtree) {
-        await flushEditorRef.current()
+        await editorCtrlRef.current.flush()
       }
 
       try {
@@ -343,7 +658,7 @@ export function WorkspacePage({
   )
 
   const handleCreateWorkspace = async (name: string) => {
-    await flushEditorRef.current()
+    await editorCtrlRef.current.flush()
     const created = await api.workspaces.create(name)
     setWorkspaces((prev) => [...prev, created])
     navigate(`/w/${created.id}/d/${created.rootDocumentId}`)
@@ -380,18 +695,84 @@ export function WorkspacePage({
     setActiveDoc((prev) => (prev && prev.id === updatedDocId ? { ...prev, icon } : prev))
   }, [])
 
+  const handleDocumentSaved = useCallback((updated: DocumentDetail) => {
+    setActiveDoc((prev) =>
+      prev && prev.id === updated.id
+        ? {
+            ...prev,
+            title: updated.title,
+            icon: updated.icon,
+            fullWidth: updated.fullWidth,
+            properties: updated.properties,
+            version: updated.version,
+            updatedAt: updated.updatedAt,
+          }
+        : prev,
+    )
+    setTreeItems((prev) =>
+      prev.map((item) =>
+        item.id === updated.id
+          ? {
+              ...item,
+              title: updated.title,
+              icon: updated.icon,
+              version: updated.version,
+              updatedAt: updated.updatedAt,
+            }
+          : item,
+      ),
+    )
+  }, [])
+
+  const handleSaveConflictCopy = useCallback(
+    async (payload: ConflictCopyPayload) => {
+      if (!workspaceId) return
+      const currentTree = treeItemsRef.current
+      const fallbackRootId =
+        currentTree.find((i) => i.isRoot)?.id ?? activeWorkspaceRef.current?.rootDocumentId
+      let targetParentId = fallbackRootId ?? payload.originalDoc.id
+      if (payload.originalDoc.isRoot) {
+        targetParentId = payload.originalDoc.id
+      } else if (
+        payload.originalDoc.parentId &&
+        currentTree.some((i) => i.id === payload.originalDoc.parentId)
+      ) {
+        targetParentId = payload.originalDoc.parentId
+      }
+
+      const suffix = ' (conflict copy)'
+      const baseTitle = (payload.title.trim() || 'Untitled').slice(0, 200 - suffix.length)
+      const copyTitle = `${baseTitle}${suffix}`
+
+      const created = await api.documents.create(workspaceId, targetParentId, copyTitle, {
+        icon: payload.icon,
+        contentJson: payload.contentJson,
+        contentText: payload.contentText,
+      })
+      await loadTree(workspaceId)
+      navigate(`/w/${workspaceId}/d/${created.id}`)
+      showSyncNotice('Saved your edits as a copy')
+    },
+    [workspaceId, loadTree, navigate, showSyncNotice],
+  )
+
   const handleToggleFullWidth = useCallback(async () => {
     if (!workspaceId || !activeDoc) return
     const next = !activeDoc.fullWidth
     setActiveDoc((prev) => (prev && prev.id === activeDoc.id ? { ...prev, fullWidth: next } : prev))
     try {
-      await api.documents.update(workspaceId, activeDoc.id, { fullWidth: next })
+      const updated = await api.documents.update(workspaceId, activeDoc.id, { fullWidth: next })
+      if (editorCtrlRef.current.advanceVersion(updated.version)) {
+        handleDocumentSaved(updated)
+      } else {
+        void syncWorkspace({ refreshDoc: true })
+      }
     } catch {
       setActiveDoc((prev) =>
         prev && prev.id === activeDoc.id ? { ...prev, fullWidth: !next } : prev,
       )
     }
-  }, [workspaceId, activeDoc])
+  }, [workspaceId, activeDoc, handleDocumentSaved, syncWorkspace])
 
   const handleRefreshTrashCount = useCallback(async () => {
     if (!workspaceId) return
@@ -408,12 +789,12 @@ export function WorkspacePage({
     retrySaveRef.current = retry
   }, [])
 
-  const handleRegisterFlush = useCallback((fn: () => Promise<void>) => {
-    flushEditorRef.current = fn
+  const handleRegisterController = useCallback((ctrl: DocumentEditorController) => {
+    editorCtrlRef.current = ctrl
   }, [])
 
   const handleSignOut = async () => {
-    await flushEditorRef.current()
+    await editorCtrlRef.current.flush()
     await onLogout()
     navigate('/login', { replace: true })
   }
@@ -653,15 +1034,28 @@ export function WorkspacePage({
             )}
             {saveState === 'saving' && (
               <span className="flex items-center gap-1.5">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="size-3.5 animate-spin" />
                 Saving…
               </span>
             )}
             {saveState === 'unsaved' && <span>Unsaved</span>}
             {saveState === 'saved' && activeDoc && (
-              <span className="flex items-center gap-1 text-muted-foreground/60">
-                <Check className="h-3.5 w-3.5" />
-                Saved
+              syncNotice ? (
+                <span className="flex items-center gap-1 text-foreground/80">
+                  <RefreshCw className="size-3" />
+                  {syncNotice}
+                </span>
+              ) : (
+                <span className="flex items-center gap-1 text-muted-foreground/60">
+                  <Check className="size-3.5" />
+                  Saved
+                </span>
+              )
+            )}
+            {saveState === 'conflict' && (
+              <span className="flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
+                <AlertTriangle className="size-3.5" />
+                Conflict
               </span>
             )}
             {saveState === 'error' && (
@@ -670,7 +1064,7 @@ export function WorkspacePage({
                 onClick={() => retrySaveRef.current?.()}
                 className="flex items-center gap-1 rounded px-2 py-0.5 font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
               >
-                <AlertCircle className="h-3.5 w-3.5" />
+                <AlertCircle className="size-3.5" />
                 Save failed — Retry
               </button>
             )}
@@ -690,23 +1084,29 @@ export function WorkspacePage({
           </div>
         )}
 
-        <main className="min-h-0 flex-1 overflow-y-auto">
+        <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto">
           {loadingDoc ? (
             <div className="mx-auto flex w-full max-w-[900px] items-center gap-2 px-6 py-16 text-sm text-muted-foreground sm:px-14 md:px-20">
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="size-4 animate-spin" />
               Loading document…
             </div>
           ) : activeDoc && workspaceId ? (
             <DocumentEditor
-              key={activeDoc.id}
+              key={`${activeDoc.id}:${docEpoch}`}
               workspaceId={workspaceId}
               document={activeDoc}
               treeItems={treeItems}
               theme={theme}
               onTitleLiveChange={handleTitleLiveChange}
               onIconLiveChange={handleIconLiveChange}
+              onDocumentSaved={handleDocumentSaved}
+              onApplyRemoteDocument={(serverDoc) => applyRemoteDocument(serverDoc, false)}
+              onSaveConflictCopy={handleSaveConflictCopy}
+              onRequestSync={() => {
+                void syncWorkspace({ refreshDoc: true, refreshTree: true })
+              }}
               onSaveStateChange={handleSaveStateChange}
-              onRegisterFlush={handleRegisterFlush}
+              onRegisterController={handleRegisterController}
               onNavigateInternal={(path) => {
                 void navigateToInternalPath(path)
               }}
