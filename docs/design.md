@@ -6,7 +6,7 @@ Visual and interaction standards for **kibinotes**. Every new feature, custom bl
 
 ## 1. Visual Philosophy
 
-- **Editorial & calm:** Warm paper light palette and low-glare warm graphite dark palette (never harsh pitch black or stark neon chrome).
+- **Editorial & calm:** Warm paper light palette anchored to the brand's warm charcoal (`#38382e`) for foregrounds and primary actions, paired with a low-glare charcoal dark palette (`#23231e` canvas / `#1e1e1a` sidebar / `#38382e` accents — never harsh pitch black or stark neon chrome).
 - **Content first:** Borders are subtle (`border-border/70`–`border-border/80`), actions stay quiet until hovered or focused, and chrome never competes with written notes.
 - **No un-themed colors:** Always use CSS theme tokens (`bg-background`, `bg-popover`, `bg-card`, `bg-muted`, `bg-accent`, `text-foreground`, `text-muted-foreground`, `border-border`) rather than hardcoded grays or black/white.
 

@@ -1,4 +1,6 @@
-# kibinotes
+<p>
+  <img src="./assets/kibinotes_logo.png" alt="kibinotes" width="260" />
+</p>
 
 A self-contained, early-Notion-style notes application built with Go, Echo, pure-Go SQLite, React 19, Tailwind CSS, shadcn/ui, and BlockNote. Production builds compile into a single Go binary with the frontend embedded — no CGO, no runtime Node dependency, and no external CDNs.
 

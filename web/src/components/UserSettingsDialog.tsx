@@ -17,6 +17,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, type ApiKey, type User, type Workspace } from '@/api/client'
+import kibinotesIcon from '@/assets/kibinotes-icon.png'
 import type { ThemePreference } from '@/hooks/useTheme'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -353,6 +354,14 @@ export function UserSettingsDialog({
       onOpenChange={onOpenChange}
       title="User settings"
       description={`Signed in as @${user.username}`}
+      headerIcon={
+        <img
+          src={kibinotesIcon}
+          alt=""
+          aria-hidden="true"
+          className="size-8 shrink-0 select-none opacity-90"
+        />
+      }
       className="max-w-3xl"
     >
       {/* Tabs */}

@@ -24,8 +24,21 @@ func (a *App) registerFrontend() {
 	if err != nil {
 		panic(err)
 	}
+	a.echo.GET("/favicon.ico", faviconHandler(staticFS))
 	a.echo.GET("/static/app/*", staticHandler(staticFS))
 	a.echo.Any("/*", indexHandler(staticFS))
+}
+
+func faviconHandler(staticFS fs.FS) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if content, err := fs.ReadFile(staticFS, "favicon.ico"); err == nil {
+			return c.Blob(http.StatusOK, "image/x-icon", content)
+		}
+		if content, err := fs.ReadFile(staticFS, "favicon.png"); err == nil {
+			return c.Blob(http.StatusOK, "image/png", content)
+		}
+		return echo.ErrNotFound
+	}
 }
 
 func staticHandler(staticFS fs.FS) echo.HandlerFunc {

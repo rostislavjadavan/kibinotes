@@ -8,6 +8,7 @@ interface DialogProps {
   onOpenChange: (open: boolean) => void
   title?: string
   description?: string
+  headerIcon?: React.ReactNode
   children: React.ReactNode
   className?: string
   hideHeader?: boolean
@@ -18,6 +19,7 @@ export function Dialog({
   onOpenChange,
   title,
   description,
+  headerIcon,
   children,
   className,
   hideHeader = false,
@@ -52,12 +54,15 @@ export function Dialog({
         )}
       >
         {!hideHeader && (
-          <div className="flex shrink-0 items-start justify-between border-b px-5 py-4">
-            <div>
-              {title && <h2 className="text-base font-semibold leading-tight">{title}</h2>}
-              {description && (
-                <p className="mt-1 text-sm text-muted-foreground">{description}</p>
-              )}
+          <div className="flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4">
+            <div className="flex min-w-0 items-center gap-3">
+              {headerIcon}
+              <div className="min-w-0">
+                {title && <h2 className="text-base font-semibold leading-tight">{title}</h2>}
+                {description && (
+                  <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+                )}
+              </div>
             </div>
             <button
               type="button"
@@ -65,7 +70,7 @@ export function Dialog({
               onClick={() => onOpenChange(false)}
               className="rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
             >
-              <X className="h-4 w-4" />
+              <X className="size-4" />
             </button>
           </div>
         )}

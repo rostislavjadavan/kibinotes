@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { BookOpen, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { api, ApiError, type User } from '@/api/client'
+import kibinotesIcon from '@/assets/kibinotes-icon.png'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
@@ -68,7 +69,7 @@ export function AuthPage({ mode, onAuthenticated }: AuthPageProps) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-sidebar px-4 py-12">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
+          <Loader2 className="size-4 animate-spin" />
           Loading…
         </div>
       </div>
@@ -79,9 +80,11 @@ export function AuthPage({ mode, onAuthenticated }: AuthPageProps) {
     <div className="flex min-h-screen items-center justify-center bg-sidebar px-4 py-12">
       <div className="w-full max-w-sm rounded-xl border bg-card p-7 shadow-sm">
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <BookOpen className="h-5 w-5" />
-          </div>
+          <img
+            src={kibinotesIcon}
+            alt="kibinotes"
+            className="mb-3 size-12 select-none"
+          />
           <h1 className="text-xl font-semibold tracking-tight">
             {signupDisabled
               ? 'Sign-ups are disabled'
