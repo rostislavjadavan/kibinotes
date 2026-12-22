@@ -13,12 +13,88 @@ import { DatabaseBlock } from '@/components/database/DatabaseBlock'
 import { PageLinkInline } from '@/components/PageLinkInline'
 import { createEmbeddableVideoBlockSpec } from '@/lib/videoEmbed'
 
+const SUPPORTED_CODE_LANGUAGES = codeBlockOptions.supportedLanguages ?? {}
+
+const CODE_LANGUAGE_LOOKUP: Map<string, string> = (() => {
+  const map = new Map<string, string>()
+  for (const [id, spec] of Object.entries(SUPPORTED_CODE_LANGUAGES)) {
+    map.set(id.toLowerCase(), id)
+    if (Array.isArray(spec.aliases)) {
+      for (const alias of spec.aliases) {
+        map.set(alias.toLowerCase(), id)
+      }
+    }
+  }
+  if ('text' in SUPPORTED_CODE_LANGUAGES) {
+    map.set('plaintext', 'text')
+    map.set('none', 'text')
+  }
+  if ('shellscript' in SUPPORTED_CODE_LANGUAGES) {
+    map.set('console', 'shellscript')
+    map.set('terminal', 'shellscript')
+  }
+  return map
+})()
+
+export function normalizeCodeBlockLanguage(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const key = raw.trim().toLowerCase()
+    if (key) {
+      const matched = CODE_LANGUAGE_LOOKUP.get(key)
+      if (matched) return matched
+    }
+  }
+  return 'text' in SUPPORTED_CODE_LANGUAGES
+    ? 'text'
+    : (codeBlockOptions.defaultLanguage ?? 'text')
+}
+
+function createSafeCodeBlockSpec() {
+  const baseSpec = createCodeBlockSpec(codeBlockOptions)
+  const baseRender = baseSpec.implementation.render
+  const baseParse = baseSpec.implementation.parse
+
+  const safeSpec: typeof baseSpec = {
+    ...baseSpec,
+    implementation: {
+      ...baseSpec.implementation,
+      meta: {
+        ...baseSpec.implementation.meta,
+        highlight: (block) => normalizeCodeBlockLanguage(block.props.language),
+      },
+      parse: baseParse
+        ? (element) => {
+            const parsed = baseParse(element)
+            if (!parsed) return parsed
+            return {
+              ...parsed,
+              ...(parsed.language !== undefined
+                ? { language: normalizeCodeBlockLanguage(parsed.language) }
+                : {}),
+            }
+          }
+        : undefined,
+      render: baseRender
+        ? function (block, editor) {
+            const safeLang = normalizeCodeBlockLanguage(block.props.language)
+            const safeBlock =
+              safeLang === block.props.language
+                ? block
+                : { ...block, props: { ...block.props, language: safeLang } }
+            return baseRender.call(this, safeBlock, editor)
+          }
+        : undefined,
+    },
+  }
+  return safeSpec
+}
+
 export const kibinotesSchema = withMultiColumn(
   BlockNoteSchema.create({
     blockSpecs: {
       ...defaultBlockSpecs,
       video: createEmbeddableVideoBlockSpec(),
-      codeBlock: createCodeBlockSpec(codeBlockOptions),
+      codeBlock: createSafeCodeBlockSpec(),
       callout: CalloutBlock(),
       childPages: ChildPagesBlock(),
       database: DatabaseBlock(),
@@ -47,6 +123,21 @@ function normalizeInitialBlocks(blocks: unknown[]): KibinotesPartialBlock[] {
           ? normalizeInitialBlocks(rawChildren)
           : [{ type: 'paragraph' as const }]
       return { ...block, children: normalizedChildren } as KibinotesPartialBlock
+    }
+    if (block.type === 'codeBlock') {
+      const props =
+        block.props && typeof block.props === 'object'
+          ? (block.props as Record<string, unknown>)
+          : {}
+      const normalizedProps = {
+        ...props,
+        language: normalizeCodeBlockLanguage(props.language),
+      }
+      return {
+        ...block,
+        props: normalizedProps,
+        ...(rawChildren ? { children: normalizeInitialBlocks(rawChildren) } : {}),
+      } as KibinotesPartialBlock
     }
     if (rawChildren) {
       return { ...block, children: normalizeInitialBlocks(rawChildren) } as KibinotesPartialBlock
