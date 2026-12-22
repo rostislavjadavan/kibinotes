@@ -87,9 +87,13 @@ func (r *Repository) maybeRecordRevision(
 	isAPIMCP := false
 	if actor, ok := events.ActorFromContext(ctx); ok {
 		actorName = actor.Name
-		isAPIMCP = true
+		isAPIMCP = actor.IsAPIMCP
 		if actor.Source != "" {
-			writerID = actor.Source
+			if isAPIMCP || writerID == "" {
+				writerID = actor.Source
+			} else {
+				writerID = actor.Source + ":" + writerID
+			}
 		}
 	}
 

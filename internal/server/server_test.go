@@ -1329,3 +1329,234 @@ func TestUploadsHTTPFlowSecurityAndCleanup(t *testing.T) {
 		t.Fatalf("expected ws2 upload directory deleted from disk, stat err=%v", err)
 	}
 }
+
+func TestWorkspaceCollaborationRolesInvitesAndSharing(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := db.Migrate(context.Background(), conn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	uploadsDir := t.TempDir()
+	authSvc := auth.NewService(conn)
+	// Seed Alice and Charlie while signup is open at service level; run HTTP with DisableSignup: true
+	// to also verify invite-based registration works when ALLOW_SIGNUP=false.
+	aliceSeed, err := authSvc.Signup(context.Background(), "alice_col", "password123")
+	if err != nil {
+		t.Fatalf("seed alice: %v", err)
+	}
+	charlieSeed, err := authSvc.Signup(context.Background(), "charlie_col", "password123")
+	if err != nil {
+		t.Fatalf("seed charlie: %v", err)
+	}
+
+	h := server.New(
+		authSvc,
+		workspaces.NewRepository(conn),
+		documents.NewRepository(conn),
+		databases.NewRepository(conn),
+		apikeys.NewRepository(conn),
+		uploads.NewRepository(conn, uploads.NewLocalFSStore(uploadsDir)),
+		server.Options{DisableSignup: true},
+	).Handler()
+
+	// Login Alice and Charlie.
+	rec := doJSON(t, h, http.MethodPost, "/api/auth/login", map[string]string{
+		"username": "alice_col", "password": "password123",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login alice: %d", rec.Code)
+	}
+	aliceCookies := rec.Result().Cookies()
+
+	rec = doJSON(t, h, http.MethodPost, "/api/auth/login", map[string]string{
+		"username": "charlie_col", "password": "password123",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login charlie: %d", rec.Code)
+	}
+	charlieCookies := rec.Result().Cookies()
+
+	// Alice creates a shared workspace "Team Hub" and uploads a PNG into it.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces", map[string]string{"name": "Team Hub"}, aliceCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create Team Hub: %d %s", rec.Code, rec.Body.String())
+	}
+	var teamWS workspaces.Workspace
+	_ = json.Unmarshal(rec.Body.Bytes(), &teamWS)
+	if teamWS.Role != workspaces.RoleAdmin || teamWS.MemberCount != 1 {
+		t.Fatalf("expected role=admin memberCount=1, got %+v", teamWS)
+	}
+
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+teamWS.ID+"/uploads", "team.png", pngBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("alice upload png: %d %s", rec.Code, rec.Body.String())
+	}
+	var aliceUpload uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceUpload)
+
+	// Alice creates an Editor invite link.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+teamWS.ID+"/invites", map[string]string{"role": "editor"}, aliceCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create invite: %d %s", rec.Code, rec.Body.String())
+	}
+	var invResp struct {
+		Invite workspaces.Invite `json:"invite"`
+		Token  string            `json:"token"`
+		Path   string            `json:"path"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &invResp)
+	if invResp.Token == "" || invResp.Invite.Role != workspaces.RoleEditor {
+		t.Fatalf("unexpected invite response: %+v", invResp)
+	}
+
+	// Public preview works without auth.
+	rec = doJSON(t, h, http.MethodGet, "/api/invites/"+invResp.Token, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview invite: %d %s", rec.Code, rec.Body.String())
+	}
+	var preview workspaces.InvitePreview
+	_ = json.Unmarshal(rec.Body.Bytes(), &preview)
+	if preview.WorkspaceName != "Team Hub" || preview.Role != workspaces.RoleEditor || preview.InvitedBy != "alice_col" {
+		t.Fatalf("unexpected invite preview: %+v", preview)
+	}
+
+	// Regular public signup is disabled, but invite signup succeeds!
+	rec = doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "bob_col", "password": "password123",
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on disabled public signup, got %d", rec.Code)
+	}
+
+	rec = doJSON(t, h, http.MethodPost, "/api/invites/"+invResp.Token+"/signup", map[string]string{
+		"username": "bob_col", "password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on invite signup, got %d %s", rec.Code, rec.Body.String())
+	}
+	bobCookies := rec.Result().Cookies()
+	var bobSignup struct {
+		User               auth.User `json:"user"`
+		DefaultWorkspaceID string    `json:"defaultWorkspaceId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobSignup)
+	if bobSignup.DefaultWorkspaceID != teamWS.ID {
+		t.Fatalf("expected bob redirected to Team Hub %s, got %s", teamWS.ID, bobSignup.DefaultWorkspaceID)
+	}
+
+	// Consumed single-use invite now returns 404.
+	rec = doJSON(t, h, http.MethodGet, "/api/invites/"+invResp.Token, nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on consumed invite, got %d", rec.Code)
+	}
+
+	// Editor Bob can CRUD documents, view Alice's upload, and use full Trash controls.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+teamWS.ID+"/documents", map[string]any{
+		"parentId": teamWS.RootDocumentID,
+		"title":    "Bob Spec",
+	}, bobCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("bob create doc: %d %s", rec.Code, rec.Body.String())
+	}
+	var bobDoc documents.Document
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobDoc)
+
+	rec = doJSON(t, h, http.MethodGet, aliceUpload.URL, nil, bobCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for collaborator Bob reading Alice's upload, got %d", rec.Code)
+	}
+	// Non-member Charlie still cannot read Alice's upload (404).
+	rec = doJSON(t, h, http.MethodGet, aliceUpload.URL, nil, charlieCookies)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-member Charlie reading upload, got %d", rec.Code)
+	}
+
+	// Bob deletes Bob Spec to Trash and empties Trash (full Trash control for editor).
+	rec = doJSON(t, h, http.MethodDelete, "/api/workspaces/"+teamWS.ID+"/documents/"+bobDoc.ID, nil, bobCookies)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("bob soft-delete doc: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodDelete, "/api/workspaces/"+teamWS.ID+"/trash", nil, bobCookies)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("bob empty trash: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Bob can list members, but CANNOT modify workspace settings, invites, roles, or delete workspace (403).
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+teamWS.ID+"/members", nil, bobCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob list members: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, forbidden := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPatch, "/api/workspaces/" + teamWS.ID, map[string]string{"name": "Hijacked"}},
+		{http.MethodDelete, "/api/workspaces/" + teamWS.ID, nil},
+		{http.MethodGet, "/api/workspaces/" + teamWS.ID + "/invites", nil},
+		{http.MethodPost, "/api/workspaces/" + teamWS.ID + "/invites", map[string]string{"role": "editor"}},
+		{http.MethodPatch, "/api/workspaces/" + teamWS.ID + "/members/" + aliceSeed.User.ID, map[string]string{"role": "editor"}},
+		{http.MethodDelete, "/api/workspaces/" + teamWS.ID + "/members/" + aliceSeed.User.ID, nil},
+	} {
+		rec = doJSON(t, h, forbidden.method, forbidden.path, forbidden.body, bobCookies)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for editor on %s %s, got %d %s", forbidden.method, forbidden.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Last-admin guards: Alice cannot demote herself or delete her account while sole admin of Team Hub.
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+teamWS.ID+"/members/"+aliceSeed.User.ID, map[string]string{"role": "editor"}, aliceCookies)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 demoting sole admin, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodDelete, "/api/auth/me", nil, aliceCookies)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting sole admin of shared workspace, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice invites existing user Charlie, Charlie accepts and then leaves cleanly.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+teamWS.ID+"/invites", map[string]string{"role": "editor"}, aliceCookies)
+	var inv2 struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &inv2)
+	rec = doJSON(t, h, http.MethodPost, "/api/invites/"+inv2.Token+"/accept", nil, charlieCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("charlie accept invite: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodDelete, "/api/workspaces/"+teamWS.ID+"/members/"+charlieSeed.User.ID, nil, charlieCookies)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("charlie leave workspace: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice promotes Bob to Admin -> Bob can now rename Team Hub, and Alice can delete her account
+	// while Team Hub and Alice's uploaded image survive intact for Bob!
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+teamWS.ID+"/members/"+bobSignup.User.ID, map[string]string{"role": "admin"}, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("promote bob to admin: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+teamWS.ID, map[string]string{"name": "Team Hub v2"}, bobCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin bob rename workspace: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, h, http.MethodDelete, "/api/auth/me", nil, aliceCookies)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting alice after promoting bob, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify Team Hub AND Alice's uploaded PNG survived for Bob!
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+teamWS.ID+"/documents", nil, bobCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected Team Hub to survive for Bob, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodGet, aliceUpload.URL, nil, bobCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected shared upload to survive Alice's account deletion for Bob, got %d %s", rec.Code, rec.Body.String())
+	}
+}

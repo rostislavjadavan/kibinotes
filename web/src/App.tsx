@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-route
 import { Loader2 } from 'lucide-react'
 import { api, type User } from '@/api/client'
 import { AuthPage } from '@/pages/AuthPage'
+import { InvitePage } from '@/pages/InvitePage'
 import { WorkspacePage } from '@/pages/WorkspacePage'
 import { useTheme } from '@/hooks/useTheme'
 
@@ -150,6 +151,10 @@ export function App() {
               <AuthPage mode="signup" onAuthenticated={setUser} />
             )
           }
+        />
+        <Route
+          path="/invite/:token"
+          element={<InvitePage user={user} onAuthenticated={setUser} />}
         />
         <Route
           path="/w/:workspaceId/d/:docId"

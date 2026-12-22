@@ -149,6 +149,12 @@
   .dark * {
     scrollbar-color: rgba(236, 236, 230, 0.22) transparent;
   }
+
+  /* Avoid duplicate native Edge/IE password reveal icon next to our PasswordInput toggle */
+  input[type="password"]::-ms-reveal,
+  input[type="password"]::-ms-clear {
+    display: none;
+  }
 }
 
 /* ==========================================================================

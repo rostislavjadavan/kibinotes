@@ -173,12 +173,12 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func verifyWorkspaceOwner(ctx context.Context, q querier, ownerID, workspaceID string) error {
+func verifyWorkspaceOwner(ctx context.Context, q querier, userID, workspaceID string) error {
 	var exists int
 	err := q.QueryRowContext(
 		ctx,
-		`SELECT 1 FROM workspaces WHERE id = ? AND owner_id = ?`,
-		workspaceID, ownerID,
+		`SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
+		workspaceID, userID,
 	).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrWorkspaceNotFound

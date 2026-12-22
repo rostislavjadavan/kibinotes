@@ -69,19 +69,20 @@ function formatRevisionTime(iso: string): { relative: string; exact: string } {
 }
 
 function reasonBadgeLabel(reason: string, actor?: string): string {
+  const userSuffix = actor && reason !== 'api_mcp' ? ` · ${actor}` : ''
   switch (reason) {
     case 'manual':
-      return 'Snapshot'
+      return `Snapshot${userSuffix}`
     case 'device_switch':
-      return 'Device switch'
+      return actor ? `Switch · ${actor}` : 'Device switch'
     case 'api_mcp':
       return actor ? `API · ${actor}` : 'API / MCP'
     case 'before_overwrite':
-      return 'Before overwrite'
+      return `Before overwrite${userSuffix}`
     case 'before_restore':
-      return 'Before restore'
+      return `Before restore${userSuffix}`
     default:
-      return 'Auto'
+      return `Auto${userSuffix}`
   }
 }
 

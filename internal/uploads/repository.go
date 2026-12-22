@@ -61,13 +61,13 @@ func (r *Repository) Create(
 	var exists int
 	if err := r.db.QueryRowContext(
 		ctx,
-		`SELECT 1 FROM workspaces WHERE id = ? AND owner_id = ?`,
+		`SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
 		workspaceID, ownerID,
 	).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Upload{}, ErrNotFound
 		}
-		return Upload{}, fmt.Errorf("verify workspace owner: %w", err)
+		return Upload{}, fmt.Errorf("verify workspace membership: %w", err)
 	}
 
 	filename := SanitizeFilename(rawFilename)
@@ -129,15 +129,16 @@ func (r *Repository) Create(
 	return rec, nil
 }
 
-// GetByIDForOwner returns an upload record scoped to the authenticated owner.
-func (r *Repository) GetByIDForOwner(ctx context.Context, ownerID, uploadID string) (Upload, error) {
+// GetByIDForOwner returns an upload record if the caller is a member of its workspace.
+func (r *Repository) GetByIDForOwner(ctx context.Context, userID, uploadID string) (Upload, error) {
 	var rec Upload
 	err := r.db.QueryRowContext(
 		ctx,
-		`SELECT id, workspace_id, owner_id, filename, mime_type, size_bytes, storage_key, created_at
-		 FROM uploads
-		 WHERE id = ? AND owner_id = ?`,
-		uploadID, ownerID,
+		`SELECT u.id, u.workspace_id, u.owner_id, u.filename, u.mime_type, u.size_bytes, u.storage_key, u.created_at
+		 FROM uploads u
+		 JOIN workspace_members wm ON wm.workspace_id = u.workspace_id
+		 WHERE u.id = ? AND wm.user_id = ?`,
+		uploadID, userID,
 	).Scan(
 		&rec.ID, &rec.WorkspaceID, &rec.OwnerID, &rec.Filename,
 		&rec.MimeType, &rec.SizeBytes, &rec.StorageKey, &rec.CreatedAt,

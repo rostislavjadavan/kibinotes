@@ -22,6 +22,7 @@ import type { ThemePreference } from '@/hooks/useTheme'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 import { cn } from '@/lib/utils'
 
 interface UserSettingsDialogProps {
@@ -507,9 +508,8 @@ export function UserSettingsDialog({
                   <label htmlFor="current-password" className="text-xs font-medium">
                     Current password
                   </label>
-                  <Input
+                  <PasswordInput
                     id="current-password"
-                    type="password"
                     autoComplete="current-password"
                     autoFocus
                     required
@@ -523,9 +523,8 @@ export function UserSettingsDialog({
                     <label htmlFor="new-password" className="text-xs font-medium">
                       New password
                     </label>
-                    <Input
+                    <PasswordInput
                       id="new-password"
-                      type="password"
                       autoComplete="new-password"
                       required
                       minLength={8}
@@ -539,9 +538,8 @@ export function UserSettingsDialog({
                     <label htmlFor="confirm-new-password" className="text-xs font-medium">
                       Confirm new password
                     </label>
-                    <Input
+                    <PasswordInput
                       id="confirm-new-password"
-                      type="password"
                       autoComplete="new-password"
                       required
                       minLength={8}

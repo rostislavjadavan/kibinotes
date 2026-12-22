@@ -143,6 +143,28 @@ CREATE TABLE uploads (
 );
 CREATE INDEX idx_uploads_workspace_id ON uploads(workspace_id);
 CREATE INDEX idx_uploads_created_at ON uploads(created_at);
+
+CREATE TABLE workspace_members (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role         TEXT NOT NULL CHECK (role IN ('admin', 'editor')),
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX idx_workspace_members_user_id ON workspace_members(user_id);
+
+CREATE TABLE workspace_invites (
+    id           TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    created_by   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash   TEXT NOT NULL UNIQUE,
+    role         TEXT NOT NULL CHECK (role IN ('admin', 'editor')),
+    expires_at   TEXT NOT NULL,
+    used_at      TEXT,
+    used_by      TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_workspace_invites_workspace_id ON workspace_invites(workspace_id);
 ```
 
 ## Full-Text Search (FTS5)
@@ -178,3 +200,4 @@ CREATE VIRTUAL TABLE documents_fts USING fts5(
 | `8` | `add_document_version` | Adds `documents.version INTEGER NOT NULL DEFAULT 1` for optimistic concurrency conflict detection |
 | `9` | `add_document_revisions` | Adds `document_revisions` table and indexes for coalesced document version history snapshots |
 | `10` | `add_uploads` | Adds `uploads` table and indexes for workspace-scoped media and file attachment metadata |
+| `11` | `add_workspace_collaboration` | Adds `workspace_members` (backfilling existing workspace owners as `admin`) and `workspace_invites` (SHA-256 hashed single-use invite links) |

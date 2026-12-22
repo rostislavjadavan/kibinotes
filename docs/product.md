@@ -12,15 +12,23 @@
 
 ---
 
-## 2. Workspaces
+## 2. Workspaces & Collaboration
 
-- Users can own multiple personal workspaces (no sharing or invitations in v1).
-- **Switcher & Settings:** Users switch or create workspaces from the sidebar header dropdown. A unified **Workspace settings** dialog manages:
-  - **Icon & badge color:** Pick any icon from the 4-tab offline icon picker or switch back to a letter badge (**Use letter**), paired with 11 background color swatches (plus a transparent `none` option when using an icon). Default-colored Simple (Lucide) icons inherit contrasting badge foreground color.
-  - **Rename:** Update the workspace name (1–80 characters).
-  - **Delete:** Inline 2-step confirmation. Deleting a user's last remaining workspace is blocked (`400`). Deleting a workspace cascades to all its documents and FTS entries.
-- **Single-root invariant:** Creating a workspace always creates its single root document (`is_root = 1`, `parent_id = NULL`) in the same transaction.
-- **Isolation:** Every workspace, document, search, and Trash endpoint enforces `workspace.owner_id == currentUser.id`.
+- Users can own personal workspaces and collaborate in shared workspaces via workspace-level roles (`admin` or `editor`; no per-document permissions).
+- **Roles:**
+  - **`admin`:** Full document/database/media/Trash/history CRUD plus workspace settings (rename, icon/color), member role management, creating/revoking invite links, removing members, and deleting the workspace.
+  - **`editor`:** Full document/database/media/Trash/history CRUD and **Leave workspace** — cannot change workspace settings (name, icon, color), manage members/invites, or delete the workspace.
+- **Shareable Invite Links (`/invite/:token`):**
+  - Admins create single-use, 7-day expiring invite links scoped to `editor` or `admin` from **Workspace settings → Members** (only the SHA-256 hash is stored in SQLite; the shareable link is shown once with a 1-click Copy button and can be revoked anytime before use).
+  - Opening `/invite/:token` shows a preview card (workspace badge, name, role, inviter, expiry). Signed-in users click **Join workspace**; signed-out recipients can **Sign in & join** or **Create account & join** (invite-based registration works even when `ALLOW_SIGNUP=false`, provisioning their own `Personal` workspace alongside joining the shared workspace).
+- **Switcher & Settings:** Users switch or create workspaces from the sidebar header dropdown (shared workspaces show a subtle member count indicator). A tabbed **Workspace settings** dialog manages:
+  - **General:** For admins — icon & badge color, rename (1–80 chars), and 2-step **Delete workspace** confirmation. For editors — read-only workspace summary and **Leave workspace**.
+  - **Members:** Member list with `@username`, role badges / admin role dropdowns, **Remove** / **Leave**, and (for admins) **Invite via link** generator + active pending invites with **Revoke**.
+- **Invariants & Isolation:**
+  - Every workspace always has exactly one active root document (`is_root = 1`, `parent_id = NULL`) and at least **one `admin`**.
+  - Users cannot leave or delete their last remaining workspace; if an admin deletes a shared workspace or removes a member whose only workspace was that one, kibinotes auto-provisions a fresh `Personal` workspace for them.
+  - Deleting an account deletes solo workspaces while preserving shared workspaces (transferring ownership/uploads to another admin; blocked if the user is the sole admin of a shared workspace).
+  - Every workspace, document, database, upload, search, SSE, and Trash endpoint enforces `workspace_members` membership for the authenticated user. Version History records `@username` attribution on collaborative browser edits.
 
 ---
 

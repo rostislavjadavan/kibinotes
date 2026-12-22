@@ -7,13 +7,14 @@ import (
 )
 
 const (
-	TypeDocumentCreated = "document.created"
-	TypeDocumentUpdated = "document.updated"
-	TypeDocumentMoved   = "document.moved"
-	TypeDocumentDeleted = "document.deleted"
+	TypeDocumentCreated  = "document.created"
+	TypeDocumentUpdated  = "document.updated"
+	TypeDocumentMoved    = "document.moved"
+	TypeDocumentDeleted  = "document.deleted"
 	TypeDocumentRestored = "document.restored"
-	TypeTrashChanged    = "trash.changed"
-	TypeDatabaseUpdated = "database.updated"
+	TypeTrashChanged     = "trash.changed"
+	TypeDatabaseUpdated  = "database.updated"
+	TypeWorkspaceUpdated = "workspace.updated"
 )
 
 type Event struct {
@@ -33,10 +34,11 @@ type Publisher interface {
 type clientIDKey struct{}
 type actorKey struct{}
 
-// ActorInfo identifies an API/MCP key (or external actor) performing a write.
+// ActorInfo identifies the user or API/MCP key performing a write.
 type ActorInfo struct {
-	Name   string
-	Source string // e.g. "key:<keyId>"
+	Name     string
+	Source   string // e.g. "key:<keyId>" or "user:<userId>"
+	IsAPIMCP bool
 }
 
 // WithClientID attaches an optional originating browser tab client ID to ctx so
@@ -62,7 +64,19 @@ func WithActor(ctx context.Context, name, source string) context.Context {
 	if name == "" && source == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, actorKey{}, ActorInfo{Name: name, Source: source})
+	return context.WithValue(ctx, actorKey{}, ActorInfo{Name: name, Source: source, IsAPIMCP: true})
+}
+
+// WithUserActor attaches browser user actor metadata to ctx for collaborative revision attribution.
+func WithUserActor(ctx context.Context, username, userID string) context.Context {
+	if username == "" && userID == "" {
+		return ctx
+	}
+	name := username
+	if name != "" && name[0] != '@' {
+		name = "@" + name
+	}
+	return context.WithValue(ctx, actorKey{}, ActorInfo{Name: name, Source: "user:" + userID, IsAPIMCP: false})
 }
 
 // ActorFromContext returns the API/MCP actor metadata from ctx, if present.

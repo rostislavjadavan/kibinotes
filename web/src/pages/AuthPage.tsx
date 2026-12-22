@@ -5,6 +5,7 @@ import { api, ApiError, type User } from '@/api/client'
 import kibinotesIcon from '@/assets/kibinotes-icon.png'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 
 interface AuthPageProps {
   mode: 'login' | 'signup'
@@ -136,10 +137,9 @@ export function AuthPage({ mode, onAuthenticated }: AuthPageProps) {
               <label htmlFor="password" className="text-sm font-medium">
                 Password
               </label>
-              <Input
+              <PasswordInput
                 id="password"
                 name="password"
-                type="password"
                 autoComplete={isSignup ? 'new-password' : 'current-password'}
                 required
                 minLength={8}

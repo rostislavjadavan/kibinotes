@@ -817,8 +817,8 @@ export function DocumentEditor({
                 <div>
                   <p className="font-medium text-foreground">
                     {conflict.reason === 'deleted'
-                      ? 'This page was moved to Trash on another device.'
-                      : 'This page was updated on another device.'}
+                      ? 'This page was moved to Trash elsewhere.'
+                      : 'This page was updated elsewhere.'}
                   </p>
                   <p className="mt-0.5 text-[12px] text-muted-foreground">
                     {conflict.reason === 'deleted'

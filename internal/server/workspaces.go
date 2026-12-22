@@ -70,6 +70,8 @@ func (a *App) handleRenameWorkspace(c echo.Context) error {
 		switch {
 		case errors.Is(err, workspaces.ErrInvalidName), errors.Is(err, workspaces.ErrInvalidInput):
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		case errors.Is(err, workspaces.ErrForbidden):
+			return echo.NewHTTPError(http.StatusForbidden, err.Error())
 		case errors.Is(err, workspaces.ErrNotFound):
 			return echo.NewHTTPError(http.StatusNotFound, err.Error())
 		default:
@@ -87,6 +89,8 @@ func (a *App) handleDeleteWorkspace(c echo.Context) error {
 		switch {
 		case errors.Is(err, workspaces.ErrNotFound):
 			return echo.NewHTTPError(http.StatusNotFound, err.Error())
+		case errors.Is(err, workspaces.ErrForbidden):
+			return echo.NewHTTPError(http.StatusForbidden, err.Error())
 		case errors.Is(err, workspaces.ErrLastWorkspace):
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		default:

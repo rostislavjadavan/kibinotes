@@ -81,6 +81,7 @@ func New(
 	)
 
 	hub := events.NewHub()
+	workspaceRepo.SetEventPublisher(hub)
 	docRepo.SetEventPublisher(hub)
 	dbRepo.SetEventPublisher(hub)
 
@@ -132,10 +133,15 @@ func (a *App) registerAPI() {
 	api.POST("/auth/login", a.handleLogin)
 	api.POST("/auth/logout", a.handleLogout)
 
+	// Shareable workspace invite preview and invite-based signup (allowed even when ALLOW_SIGNUP=false).
+	api.GET("/invites/:token", a.handlePreviewInvite)
+	api.POST("/invites/:token/signup", a.handleSignupWithInvite)
+
 	authed := api.Group("", a.requireAuth, attachClientID)
 	authed.GET("/auth/me", a.handleMe)
 	authed.PATCH("/auth/password", a.handleUpdatePassword, a.requireSession)
 	authed.DELETE("/auth/me", a.handleDeleteAccount, a.requireSession)
+	authed.POST("/invites/:token/accept", a.handleAcceptInvite, a.requireSession)
 	authed.GET("/schema/blocks", a.handleGetBlockSchema)
 
 	// API / MCP key management requires browser session authentication.
@@ -153,6 +159,12 @@ func (a *App) registerAPI() {
 	ws.GET("/events", a.handleWorkspaceEvents)
 	ws.PATCH("", a.handleRenameWorkspace, a.requireWrite)
 	ws.DELETE("", a.handleDeleteWorkspace, a.requireWrite)
+	ws.GET("/members", a.handleListWorkspaceMembers)
+	ws.PATCH("/members/:userId", a.handleUpdateWorkspaceMemberRole, a.requireSession)
+	ws.DELETE("/members/:userId", a.handleRemoveWorkspaceMember, a.requireSession)
+	ws.GET("/invites", a.handleListWorkspaceInvites, a.requireSession)
+	ws.POST("/invites", a.handleCreateWorkspaceInvite, a.requireSession)
+	ws.DELETE("/invites/:inviteId", a.handleRevokeWorkspaceInvite, a.requireSession)
 	ws.POST("/uploads", a.handleUploadFile, a.requireWrite, uploadBodyLimit)
 
 	ws.GET("/documents", a.handleListDocuments)
@@ -226,6 +238,8 @@ func (a *App) requireAuth(next echo.HandlerFunc) echo.HandlerFunc {
 			return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
 		}
 		c.Set(userContextKey, user)
+		req := c.Request()
+		c.SetRequest(req.WithContext(events.WithUserActor(req.Context(), user.Username, user.ID)))
 		return next(c)
 	}
 }

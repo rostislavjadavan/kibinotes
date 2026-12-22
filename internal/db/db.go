@@ -241,6 +241,32 @@ CREATE TABLE uploads (
 CREATE INDEX idx_uploads_workspace_id ON uploads(workspace_id);
 CREATE INDEX idx_uploads_created_at ON uploads(created_at);
 `},
+	{11, "add_workspace_collaboration", `
+CREATE TABLE workspace_members (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role         TEXT NOT NULL CHECK (role IN ('admin', 'editor')),
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX idx_workspace_members_user_id ON workspace_members(user_id);
+
+INSERT INTO workspace_members (workspace_id, user_id, role, created_at)
+SELECT id, owner_id, 'admin', created_at FROM workspaces;
+
+CREATE TABLE workspace_invites (
+    id           TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    created_by   TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash   TEXT NOT NULL UNIQUE,
+    role         TEXT NOT NULL CHECK (role IN ('admin', 'editor')),
+    expires_at   TEXT NOT NULL,
+    used_at      TEXT,
+    used_by      TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_workspace_invites_workspace_id ON workspace_invites(workspace_id);
+`},
 }
 
 func Migrate(ctx context.Context, conn *sql.DB) error {

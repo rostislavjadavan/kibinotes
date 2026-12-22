@@ -130,7 +130,7 @@ func (r *Repository) Create(ctx context.Context, userID string, input CreateInpu
 		var exists int
 		err := tx.QueryRowContext(
 			ctx,
-			`SELECT 1 FROM workspaces WHERE id = ? AND owner_id = ?`,
+			`SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
 			wsID, userID,
 		).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {

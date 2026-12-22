@@ -454,10 +454,27 @@ export function WorkspacePage({
       })
     })
 
+    es.addEventListener('workspace.updated', () => {
+      void api.workspaces
+        .list()
+        .then((res) => {
+          setWorkspaces(res.workspaces)
+          const stillMember = res.workspaces.some((w) => w.id === workspaceIdRef.current)
+          if (!stillMember && res.workspaces[0]) {
+            navigate(`/w/${res.workspaces[0].id}/d/${res.workspaces[0].rootDocumentId}`, {
+              replace: true,
+            })
+          }
+        })
+        .catch(() => {
+          // ignore transient sync error
+        })
+    })
+
     return () => {
       es.close()
     }
-  }, [workspaceId, syncWorkspace])
+  }, [workspaceId, syncWorkspace, navigate])
 
   // Catch-up sync whenever returning to the tab, focusing the window, or reconnecting online.
   useEffect(() => {
@@ -676,8 +693,29 @@ export function WorkspacePage({
     setWorkspaces((prev) => prev.map((w) => (w.id === wsId ? updated : w)))
   }
 
+  const refreshWorkspaces = useCallback(async () => {
+    const res = await api.workspaces.list()
+    setWorkspaces(res.workspaces)
+    const stillMember = res.workspaces.some((w) => w.id === workspaceIdRef.current)
+    if (!stillMember && res.workspaces[0]) {
+      navigate(`/w/${res.workspaces[0].id}/d/${res.workspaces[0].rootDocumentId}`, {
+        replace: true,
+      })
+    }
+  }, [navigate])
+
   const handleDeleteWorkspace = async (wsId: string) => {
     await api.workspaces.delete(wsId)
+    const remaining = workspaces.filter((w) => w.id !== wsId)
+    setWorkspaces(remaining)
+    if (remaining[0]) {
+      navigate(`/w/${remaining[0].id}/d/${remaining[0].rootDocumentId}`, { replace: true })
+    }
+  }
+
+  const handleLeaveWorkspace = async (wsId: string) => {
+    await editorCtrlRef.current.flush()
+    await api.workspaces.removeMember(wsId, user.id)
     const remaining = workspaces.filter((w) => w.id !== wsId)
     setWorkspaces(remaining)
     if (remaining[0]) {
@@ -876,6 +914,7 @@ export function WorkspacePage({
         <div className="flex items-center gap-1 px-2.5 pb-1.5 pt-2.5">
           <div className="min-w-0 flex-1">
             <WorkspaceSwitcher
+              currentUserId={user.id}
               workspaces={workspaces}
               activeWorkspace={activeWorkspace}
               onSwitch={(ws) => {
@@ -884,6 +923,8 @@ export function WorkspacePage({
               onCreate={handleCreateWorkspace}
               onUpdate={handleUpdateWorkspace}
               onDelete={handleDeleteWorkspace}
+              onLeave={handleLeaveWorkspace}
+              onWorkspacesRefresh={refreshWorkspaces}
             />
           </div>
           <Button

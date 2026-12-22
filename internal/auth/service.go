@@ -18,13 +18,15 @@ import (
 )
 
 var (
-	ErrInvalidUsername    = errors.New("username must be 3-32 characters using letters, numbers, hyphens, or underscores")
-	ErrInvalidPassword    = errors.New("password must be between 8 and 72 characters")
-	ErrUsernameTaken      = errors.New("username is already taken")
-	ErrInvalidCredentials = errors.New("invalid username or password")
-	ErrIncorrectPassword  = errors.New("current password is incorrect")
-	ErrPasswordUnchanged  = errors.New("new password must be different from current password")
-	ErrUnauthenticated    = errors.New("authentication required")
+	ErrInvalidUsername            = errors.New("username must be 3-32 characters using letters, numbers, hyphens, or underscores")
+	ErrInvalidPassword            = errors.New("password must be between 8 and 72 characters")
+	ErrUsernameTaken              = errors.New("username is already taken")
+	ErrInvalidCredentials         = errors.New("invalid username or password")
+	ErrIncorrectPassword          = errors.New("current password is incorrect")
+	ErrPasswordUnchanged          = errors.New("new password must be different from current password")
+	ErrUnauthenticated            = errors.New("authentication required")
+	ErrInvalidInvite              = errors.New("invite not found or expired")
+	ErrSoleAdminOfSharedWorkspace = errors.New("you are the only admin of a shared workspace; promote another member or delete the workspace first")
 )
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,32}$`)
@@ -119,6 +121,14 @@ func (s *Service) Signup(ctx context.Context, username, password string) (Signup
 
 	if _, err := tx.ExecContext(
 		ctx,
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'admin')`,
+		workspaceID, userID,
+	); err != nil {
+		return SignupResult{}, fmt.Errorf("create default workspace admin: %w", err)
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
 		`INSERT INTO documents (id, workspace_id, parent_id, is_root, title, content_json, content_text, position)
 		 VALUES (?, ?, NULL, 1, ?, ?, ?, 0)`,
 		rootDocID, workspaceID, "Home", welcomeContentJSON, welcomeContentText,
@@ -153,6 +163,153 @@ func (s *Service) Signup(ctx context.Context, username, password string) (Signup
 		ExpiresAt:          expiresAt,
 		DefaultWorkspaceID: workspaceID,
 		DefaultDocumentID:  rootDocID,
+	}, nil
+}
+
+// SignupWithInvite registers a new user via a valid shareable workspace invite token
+// (even when public sign-up is disabled), creates their personal workspace, joins them
+// to the invited workspace with the invite's role, and signs them in.
+func (s *Service) SignupWithInvite(ctx context.Context, username, password, rawInviteToken string) (SignupResult, error) {
+	username = strings.TrimSpace(username)
+	if !usernamePattern.MatchString(username) {
+		return SignupResult{}, ErrInvalidUsername
+	}
+	if len(password) < 8 || len(password) > 72 {
+		return SignupResult{}, ErrInvalidPassword
+	}
+	rawInviteToken = strings.TrimSpace(rawInviteToken)
+	if rawInviteToken == "" {
+		return SignupResult{}, ErrInvalidInvite
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return SignupResult{}, fmt.Errorf("hash password: %w", err)
+	}
+	rawToken, tokenHash, err := generateSessionToken()
+	if err != nil {
+		return SignupResult{}, fmt.Errorf("generate session token: %w", err)
+	}
+
+	inviteHash := hashToken(rawInviteToken)
+	userID := uuid.NewString()
+	personalWSID := uuid.NewString()
+	personalRootDocID := uuid.NewString()
+	expiresAt := time.Now().UTC().Add(sessionTTL)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return SignupResult{}, err
+	}
+	defer tx.Rollback()
+
+	var inviteID, invitedWSID, invitedRole, inviteExpiresRaw string
+	var usedAt sql.NullString
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT id, workspace_id, role, expires_at, used_at
+		 FROM workspace_invites
+		 WHERE token_hash = ?`,
+		inviteHash,
+	).Scan(&inviteID, &invitedWSID, &invitedRole, &inviteExpiresRaw, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) || usedAt.Valid {
+		return SignupResult{}, ErrInvalidInvite
+	}
+	if err != nil {
+		return SignupResult{}, fmt.Errorf("lookup invite: %w", err)
+	}
+	inviteExpiresAt, err := time.Parse(time.RFC3339, inviteExpiresRaw)
+	if err != nil || time.Now().UTC().After(inviteExpiresAt) {
+		return SignupResult{}, ErrInvalidInvite
+	}
+
+	var invitedRootDocID string
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT id FROM documents WHERE workspace_id = ? AND is_root = 1`,
+		invitedWSID,
+	).Scan(&invitedRootDocID); err != nil {
+		return SignupResult{}, fmt.Errorf("load invited workspace root doc: %w", err)
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)`,
+		userID, username, string(hash),
+	); err != nil {
+		if isUniqueConstraintError(err) {
+			return SignupResult{}, ErrUsernameTaken
+		}
+		return SignupResult{}, fmt.Errorf("insert user: %w", err)
+	}
+
+	// Provision their own Personal workspace so they can always leave shared workspaces safely.
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO workspaces (id, owner_id, name) VALUES (?, ?, ?)`,
+		personalWSID, userID, "Personal",
+	); err != nil {
+		return SignupResult{}, fmt.Errorf("create personal workspace: %w", err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'admin')`,
+		personalWSID, userID,
+	); err != nil {
+		return SignupResult{}, fmt.Errorf("create personal workspace admin: %w", err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO documents (id, workspace_id, parent_id, is_root, title, content_json, content_text, position)
+		 VALUES (?, ?, NULL, 1, ?, ?, ?, 0)`,
+		personalRootDocID, personalWSID, "Home", welcomeContentJSON, welcomeContentText,
+	); err != nil {
+		return SignupResult{}, fmt.Errorf("create personal root document: %w", err)
+	}
+
+	// Join the invited workspace and consume the invite token.
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)`,
+		invitedWSID, userID, invitedRole,
+	); err != nil {
+		return SignupResult{}, fmt.Errorf("join invited workspace: %w", err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE workspace_invites SET used_at = CURRENT_TIMESTAMP, used_by = ? WHERE id = ?`,
+		userID, inviteID,
+	); err != nil {
+		return SignupResult{}, fmt.Errorf("consume invite: %w", err)
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)`,
+		tokenHash, userID, expiresAt.Format(time.RFC3339),
+	); err != nil {
+		return SignupResult{}, fmt.Errorf("create session: %w", err)
+	}
+
+	var user User
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT id, username, created_at FROM users WHERE id = ?`,
+		userID,
+	).Scan(&user.ID, &user.Username, &user.CreatedAt); err != nil {
+		return SignupResult{}, fmt.Errorf("load created user: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return SignupResult{}, err
+	}
+
+	return SignupResult{
+		User:               user,
+		SessionToken:       rawToken,
+		ExpiresAt:          expiresAt,
+		DefaultWorkspaceID: invitedWSID,
+		DefaultDocumentID:  invitedRootDocID,
 	}, nil
 }
 
@@ -323,26 +480,113 @@ func (s *Service) UpdatePassword(ctx context.Context, userID, currentPassword, n
 }
 
 func (s *Service) DeleteAccount(ctx context.Context, userID string) error {
+	_, err := s.DeleteAccountWithCleanup(ctx, userID)
+	return err
+}
+
+// DeleteAccountWithCleanup deletes a user's account and solo workspaces while preserving
+// shared workspaces (transferring ownership/uploads to another admin). Returns the IDs
+// of solo workspaces that were deleted so callers can remove their upload folders on disk.
+func (s *Service) DeleteAccountWithCleanup(ctx context.Context, userID string) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 
-	// Explicitly remove FTS5 rows since ON DELETE CASCADE does not fire SQLite triggers.
-	if _, err := tx.ExecContext(
+	rows, err := tx.QueryContext(
 		ctx,
-		`DELETE FROM documents_fts WHERE workspace_id IN (SELECT id FROM workspaces WHERE owner_id = ?)`,
+		`SELECT wm.workspace_id, wm.role,
+		        (SELECT COUNT(*) FROM workspace_members m2 WHERE m2.workspace_id = wm.workspace_id)
+		 FROM workspace_members wm
+		 WHERE wm.user_id = ?`,
 		userID,
-	); err != nil {
-		return fmt.Errorf("delete user fts entries: %w", err)
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list user memberships: %w", err)
+	}
+	type membership struct {
+		workspaceID string
+		role        string
+		memberCount int
+	}
+	var memberships []membership
+	for rows.Next() {
+		var m membership
+		if err := rows.Scan(&m.workspaceID, &m.role, &m.memberCount); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		memberships = append(memberships, m)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var deletedSoloWorkspaceIDs []string
+	for _, m := range memberships {
+		if m.memberCount <= 1 {
+			deletedSoloWorkspaceIDs = append(deletedSoloWorkspaceIDs, m.workspaceID)
+			continue
+		}
+		// Shared workspace: find another admin to inherit ownership/uploads if needed.
+		var otherAdminID string
+		err := tx.QueryRowContext(
+			ctx,
+			`SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id != ? AND role = 'admin' LIMIT 1`,
+			m.workspaceID, userID,
+		).Scan(&otherAdminID)
+		if errors.Is(err, sql.ErrNoRows) {
+			if m.role == "admin" {
+				return nil, ErrSoleAdminOfSharedWorkspace
+			}
+			// User is an editor; find any member/admin for upload transfer if they uploaded files.
+			_ = tx.QueryRowContext(
+				ctx,
+				`SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id != ? LIMIT 1`,
+				m.workspaceID, userID,
+			).Scan(&otherAdminID)
+		} else if err != nil {
+			return nil, err
+		}
+
+		if otherAdminID != "" {
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE workspaces SET owner_id = ? WHERE id = ? AND owner_id = ?`,
+				otherAdminID, m.workspaceID, userID,
+			); err != nil {
+				return nil, fmt.Errorf("transfer shared workspace owner: %w", err)
+			}
+			if _, err := tx.ExecContext(
+				ctx,
+				`UPDATE uploads SET owner_id = ? WHERE workspace_id = ? AND owner_id = ?`,
+				otherAdminID, m.workspaceID, userID,
+			); err != nil {
+				return nil, fmt.Errorf("transfer shared workspace uploads: %w", err)
+			}
+		}
+	}
+
+	for _, wsID := range deletedSoloWorkspaceIDs {
+		// Explicitly remove FTS5 rows since ON DELETE CASCADE does not fire SQLite triggers.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM documents_fts WHERE workspace_id = ?`, wsID); err != nil {
+			return nil, fmt.Errorf("delete solo workspace fts entries: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, wsID); err != nil {
+			return nil, fmt.Errorf("delete solo workspace: %w", err)
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID); err != nil {
-		return fmt.Errorf("delete user: %w", err)
+		return nil, fmt.Errorf("delete user: %w", err)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return deletedSoloWorkspaceIDs, nil
 }
 
 func generateSessionToken() (raw string, hashed string, err error) {

@@ -43,7 +43,7 @@ Keep the Mosaic Stack Starter deployment contract intact:
 - Unit-test repositories against `:memory:` SQLite databases.
 
 ### Domain & Security Invariants
-- **Ownership:** Every workspace, document, move, search, and Trash endpoint must scope queries by the authenticated user's `owner_id`. Never trust client-supplied user IDs.
+- **Membership & Roles:** Every workspace, document, database, upload, move, search, SSE, and Trash endpoint must scope queries by `workspace_members` membership for the authenticated user (`user_id`). Workspace settings (name/icon/color), member/invite management, and workspace deletion require the `admin` role (`403` for `editor`). Never trust client-supplied user IDs.
 - **Sessions & Passwords:** Hash passwords with `bcrypt`. Store only SHA-256 hashed session tokens in SQLite, sent via `HttpOnly`, `SameSite=Lax` cookies.
 - **Single Root Document:** Every workspace must always have exactly one active root document (`is_root = 1`, `parent_id IS NULL`, `deleted_at IS NULL`). Reject attempts to trash, delete, or move a root document, and reject creating a non-root document with `parent_id = NULL`.
 - **Tree & Trash Integrity:** On document move, verify both source and target are active in the same workspace and prevent cycles into self/descendants. On restore, reparent to the workspace root if the original parent is still trashed. Re-index active sibling positions inside a transaction.

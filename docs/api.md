@@ -41,15 +41,24 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 
 ---
 
-## Workspaces
+## Workspaces & Collaboration
 
 | Method & Path | Request Body | Response / Notes |
 |---|---|---|
-| `GET /api/workspaces` | — | `200` `{ workspaces: [{ id, ownerId, name, icon, color, rootDocumentId, createdAt, updatedAt }] }` |
-| `POST /api/workspaces` | `{ name }` | `201` Creates workspace + root document transactionally |
-| `PATCH /api/workspaces/:workspaceId` | `{ name?, icon?, color? }` | `200` Updates workspace name (1–80 chars), icon (`[a-zA-Z0-9_:-]{0,96}`), or color (`""`, `none`, `default`, `slate`, `red`, `orange`, `amber`, `green`, `teal`, `blue`, `indigo`, `purple`, `pink`) |
-| `DELETE /api/workspaces/:workspaceId` | — | `204` Deletes workspace, FTS entries, and workspace upload directory on disk (`400` if last remaining workspace) |
-| `GET /api/workspaces/:workspaceId/events` | Optional `?clientId=...` | `200` `text/event-stream` SSE stream emitting workspace mutations (`connected`, `document.created`, `document.updated`, `document.moved`, `document.deleted`, `document.restored`, `trash.changed`, `database.updated`) with 25s heartbeats; suppresses echo back to the originating `clientId` (`X-Kibinotes-Client-ID` header) |
+| `GET /api/workspaces` | — | `200` `{ workspaces: [{ id, ownerId, name, icon, color, rootDocumentId, role, memberCount, createdAt, updatedAt }] }` — workspaces the user belongs to via `workspace_members` |
+| `POST /api/workspaces` | `{ name }` | `201` Creates workspace, adds creator as `admin`, and creates root document transactionally |
+| `PATCH /api/workspaces/:workspaceId` | `{ name?, icon?, color? }` | `200` Admin-only (`403` for `editor`). Updates workspace name (1–80 chars), icon, or color and broadcasts `workspace.updated` |
+| `DELETE /api/workspaces/:workspaceId` | — | `204` Admin-only (`403` for `editor`). Deletes workspace, FTS entries, and upload directory on disk (`400` if last remaining workspace; auto-provisions `Personal` for any stranded member) |
+| `GET /api/workspaces/:workspaceId/members` | — | `200` `{ members: [{ userId, username, role, createdAt }] }` — accessible to any workspace member |
+| `PATCH /api/workspaces/:workspaceId/members/:userId` | `{ role }` | `200` Session-only, admin-only (`403` for `editor`). Changes role (`admin` or `editor`); `400` if demoting the last admin |
+| `DELETE /api/workspaces/:workspaceId/members/:userId` | — | `204` Session-only. Admin removes another member or member leaves self (`403` if `editor` targets someone else; `400` on last admin or leaving own last workspace) |
+| `GET /api/workspaces/:workspaceId/invites` | — | `200` Session-only, admin-only. Lists active unused, unexpired invite links |
+| `POST /api/workspaces/:workspaceId/invites` | `{ role? }` | `201` Session-only, admin-only. Generates a single-use 7-day invite link (`role` defaults to `editor`), returns `{ invite, token, path: "/invite/<token>" }` |
+| `DELETE /api/workspaces/:workspaceId/invites/:inviteId` | — | `204` Session-only, admin-only. Revokes an invite link |
+| `GET /api/invites/:token` | — | `200` Public preview (`{ workspaceId, workspaceName, workspaceIcon, workspaceColor, role, invitedBy, expiresAt, alreadyMember }`; `404` if invalid/expired/used) |
+| `POST /api/invites/:token/accept` | — | `200` Session-only. Joins authenticated user to workspace and consumes invite (returns `{ workspace }`; does not consume if already a member) |
+| `POST /api/invites/:token/signup` | `{ username, password }` | `201` Public (allowed even when `ALLOW_SIGNUP=false`). Atomically creates account + `Personal` workspace, joins invited workspace, consumes invite, sets session cookie |
+| `GET /api/workspaces/:workspaceId/events` | Optional `?clientId=...` | `200` `text/event-stream` SSE stream emitting workspace mutations (`connected`, `document.created`, `document.updated`, `document.moved`, `document.deleted`, `document.restored`, `trash.changed`, `database.updated`, `workspace.updated`) with 25s heartbeats; suppresses echo back to the originating `clientId` (`X-Kibinotes-Client-ID` header) |
 
 ---
 

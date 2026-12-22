@@ -9,6 +9,8 @@ export interface User {
   createdAt: string
 }
 
+export type WorkspaceRole = 'admin' | 'editor'
+
 export interface Workspace {
   id: string
   ownerId: string
@@ -16,8 +18,43 @@ export interface Workspace {
   icon: string
   color: string
   rootDocumentId: string
+  role: WorkspaceRole
+  memberCount: number
   createdAt: string
   updatedAt: string
+}
+
+export interface WorkspaceMember {
+  userId: string
+  username: string
+  role: WorkspaceRole
+  createdAt: string
+}
+
+export interface WorkspaceInvite {
+  id: string
+  workspaceId: string
+  role: WorkspaceRole
+  createdByUsername: string
+  expiresAt: string
+  createdAt: string
+}
+
+export interface CreateWorkspaceInviteResponse {
+  invite: WorkspaceInvite
+  token: string
+  path: string
+}
+
+export interface InvitePreview {
+  workspaceId: string
+  workspaceName: string
+  workspaceIcon: string
+  workspaceColor: string
+  role: WorkspaceRole
+  invitedBy: string
+  expiresAt: string
+  alreadyMember: boolean
 }
 
 export interface DocumentTreeItem {
@@ -320,6 +357,53 @@ export const api = {
     delete: (workspaceId: string) =>
       request<void>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
         method: 'DELETE',
+      }),
+    listMembers: (workspaceId: string) =>
+      request<{ members: WorkspaceMember[] }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/members`,
+      ),
+    updateMemberRole: (workspaceId: string, userId: string, role: WorkspaceRole) =>
+      request<WorkspaceMember>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ role }),
+        },
+      ),
+    removeMember: (workspaceId: string, userId: string) =>
+      request<void>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+        { method: 'DELETE' },
+      ),
+    listInvites: (workspaceId: string) =>
+      request<{ invites: WorkspaceInvite[] }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/invites`,
+      ),
+    createInvite: (workspaceId: string, role: WorkspaceRole = 'editor') =>
+      request<CreateWorkspaceInviteResponse>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/invites`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ role }),
+        },
+      ),
+    revokeInvite: (workspaceId: string, inviteId: string) =>
+      request<void>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/invites/${encodeURIComponent(inviteId)}`,
+        { method: 'DELETE' },
+      ),
+  },
+  invites: {
+    preview: (token: string) =>
+      request<InvitePreview>(`/api/invites/${encodeURIComponent(token)}`),
+    accept: (token: string) =>
+      request<{ workspace: Workspace }>(`/api/invites/${encodeURIComponent(token)}/accept`, {
+        method: 'POST',
+      }),
+    signup: (token: string, username: string, password: string) =>
+      request<SignupResponse>(`/api/invites/${encodeURIComponent(token)}/signup`, {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
       }),
   },
   documents: {
