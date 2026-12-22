@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Icon, addCollection } from '@iconify/react/offline'
 import type { IconifyJSON } from '@iconify/types'
 import { FileText, Home, Loader2, Search, X } from 'lucide-react'
@@ -463,10 +464,49 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
   const [emojiCategory, setEmojiCategory] = useState<EmojiCategoryId>('all')
   const [query, setQuery] = useState('')
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
+
+  const updatePopoverPosition = useCallback(() => {
+    const trigger = containerRef.current
+    if (!trigger) return
+    const rect = trigger.getBoundingClientRect()
+    const margin = 8
+    const gap = 6
+    const popoverWidth = Math.min(408, window.innerWidth - margin * 2)
+    const measuredHeight = popoverRef.current?.offsetHeight || 430
+
+    let left = rect.left
+    if (left + popoverWidth > window.innerWidth - margin) {
+      left = window.innerWidth - margin - popoverWidth
+    }
+    if (left < margin) {
+      left = margin
+    }
+
+    const spaceBelow = window.innerHeight - rect.bottom - gap - margin
+    const spaceAbove = rect.top - gap - margin
+    let top = rect.bottom + gap
+    if (spaceBelow < measuredHeight && spaceAbove > spaceBelow) {
+      top = Math.max(margin, rect.top - gap - measuredHeight)
+    } else if (top + measuredHeight > window.innerHeight - margin) {
+      top = Math.max(margin, window.innerHeight - margin - measuredHeight)
+    }
+
+    setPopoverPos({ top, left })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopoverPos(null)
+      return
+    }
+    updatePopoverPosition()
+  }, [open, activeTab, query, updatePopoverPosition])
 
   const activeMeta = ICON_TABS.find((s) => s.id === activeTab) ?? ICON_TABS[0]
   const activeCollections = useMemo(
@@ -487,12 +527,20 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
     setEmojiCategory('all')
     setQuery('')
     setVisibleCount(PAGE_SIZE)
-    window.setTimeout(() => inputRef.current?.focus(), 0)
+    window.setTimeout(() => {
+      updatePopoverPosition()
+      inputRef.current?.focus()
+    }, 0)
 
     const onMouseDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false)
+      const target = e.target as Node
+      if (
+        containerRef.current?.contains(target) ||
+        popoverRef.current?.contains(target)
+      ) {
+        return
       }
+      setOpen(false)
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -501,13 +549,23 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
         setOpen(false)
       }
     }
+    const onScroll = (e: Event) => {
+      if (popoverRef.current && e.target instanceof Node && popoverRef.current.contains(e.target)) {
+        return
+      }
+      updatePopoverPosition()
+    }
     document.addEventListener('mousedown', onMouseDown)
     window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('resize', updatePopoverPosition)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onMouseDown)
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', updatePopoverPosition)
+      window.removeEventListener('scroll', onScroll, true)
     }
-  }, [open, value])
+  }, [open, value, updatePopoverPosition])
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE)
@@ -554,12 +612,19 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
         {children}
       </div>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label="Choose document icon"
-          className="absolute left-0 top-full z-40 mt-1.5 w-[408px] max-w-[calc(100vw-2rem)] rounded-lg border bg-popover text-popover-foreground shadow-lg"
-        >
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label="Choose icon"
+            style={
+              popoverPos
+                ? { top: popoverPos.top, left: popoverPos.left }
+                : { top: -9999, left: -9999, visibility: 'hidden' }
+            }
+            className="fixed z-[60] w-[408px] max-w-[calc(100vw-1rem)] rounded-lg border bg-popover text-popover-foreground shadow-lg"
+          >
           {/* Tabs */}
           <div className="flex items-center justify-between border-b px-2 pt-1.5">
             <div role="tablist" className="flex items-center gap-0.5">
@@ -757,8 +822,9 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
               </>
             )}
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   )
 }
