@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"kibinotes/internal/documents"
 	"kibinotes/internal/events"
 	"kibinotes/internal/mcp"
+	"kibinotes/internal/uploads"
 	"kibinotes/internal/workspaces"
 	"kibinotes/skills"
 
@@ -26,21 +28,24 @@ const (
 )
 
 type Options struct {
-	CookieSecure  bool
-	DisableSignup bool
+	CookieSecure   bool
+	DisableSignup  bool
+	MaxUploadBytes int64
 }
 
 type App struct {
-	echo          *echo.Echo
-	auth          *auth.Service
-	workspaces    *workspaces.Repository
-	documents     *documents.Repository
-	databases     *databases.Repository
-	apiKeys       *apikeys.Repository
-	events        *events.Hub
-	mcp           *mcp.Server
-	cookieSecure  bool
-	disableSignup bool
+	echo           *echo.Echo
+	auth           *auth.Service
+	workspaces     *workspaces.Repository
+	documents      *documents.Repository
+	databases      *databases.Repository
+	apiKeys        *apikeys.Repository
+	uploads        *uploads.Repository
+	events         *events.Hub
+	mcp            *mcp.Server
+	cookieSecure   bool
+	disableSignup  bool
+	maxUploadBytes int64
 }
 
 func New(
@@ -49,15 +54,29 @@ func New(
 	docRepo *documents.Repository,
 	dbRepo *databases.Repository,
 	apiKeysRepo *apikeys.Repository,
+	uploadsRepo *uploads.Repository,
 	opts Options,
 ) *App {
+	maxUploadBytes := opts.MaxUploadBytes
+	if maxUploadBytes <= 0 {
+		maxUploadBytes = 25 * 1024 * 1024
+	}
+
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
 	e.Use(
 		middleware.Recover(),
 		middleware.RequestID(),
-		middleware.BodyLimit("4M"),
+		middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
+			Limit: "4M",
+			Skipper: func(c echo.Context) bool {
+				p := c.Request().URL.Path
+				return c.Request().Method == http.MethodPost &&
+					strings.HasPrefix(p, "/api/workspaces/") &&
+					strings.HasSuffix(p, "/uploads")
+			},
+		}),
 		middleware.Logger(),
 	)
 
@@ -66,16 +85,18 @@ func New(
 	dbRepo.SetEventPublisher(hub)
 
 	app := &App{
-		echo:          e,
-		auth:          authSvc,
-		workspaces:    workspaceRepo,
-		documents:     docRepo,
-		databases:     dbRepo,
-		apiKeys:       apiKeysRepo,
-		events:        hub,
-		mcp:           mcp.NewServer(apiKeysRepo, workspaceRepo, docRepo, dbRepo),
-		cookieSecure:  opts.CookieSecure,
-		disableSignup: opts.DisableSignup,
+		echo:           e,
+		auth:           authSvc,
+		workspaces:     workspaceRepo,
+		documents:      docRepo,
+		databases:      dbRepo,
+		apiKeys:        apiKeysRepo,
+		uploads:        uploadsRepo,
+		events:         hub,
+		mcp:            mcp.NewServer(apiKeysRepo, workspaceRepo, docRepo, dbRepo),
+		cookieSecure:   opts.CookieSecure,
+		disableSignup:  opts.DisableSignup,
+		maxUploadBytes: maxUploadBytes,
 	}
 	app.registerAPI()
 	app.registerMCP()
@@ -124,11 +145,15 @@ func (a *App) registerAPI() {
 
 	authed.GET("/workspaces", a.handleListWorkspaces)
 	authed.POST("/workspaces", a.handleCreateWorkspace, a.requireWrite)
+	authed.GET("/uploads/:uploadId", a.handleServeUpload)
+
+	uploadBodyLimit := middleware.BodyLimit(fmt.Sprintf("%dB", a.maxUploadBytes+1024*1024))
 
 	ws := authed.Group("/workspaces/:workspaceId", a.requireWorkspaceScope)
 	ws.GET("/events", a.handleWorkspaceEvents)
 	ws.PATCH("", a.handleRenameWorkspace, a.requireWrite)
 	ws.DELETE("", a.handleDeleteWorkspace, a.requireWrite)
+	ws.POST("/uploads", a.handleUploadFile, a.requireWrite, uploadBodyLimit)
 
 	ws.GET("/documents", a.handleListDocuments)
 	ws.POST("/documents", a.handleCreateDocument, a.requireWrite)

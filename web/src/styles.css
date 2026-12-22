@@ -902,3 +902,155 @@
 .kibinotes-editor .bn-shadcn .bn-suggestion-menu-item [data-position="right"] {
   font-size: 0.65625rem; /* 10.5px */
 }
+
+/* ==========================================================================
+   Media & File Attachment Blocks (Image, Video, Audio, File)
+   ========================================================================== */
+
+.kibinotes-editor [data-file-block] {
+  margin: 0.25rem 0;
+}
+
+.kibinotes-editor [data-file-block] .bn-add-file-button {
+  background-color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  gap: 8px;
+  padding: 10px 14px;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.kibinotes-editor .bn-editor[contenteditable="true"] [data-file-block] .bn-add-file-button:hover {
+  background-color: var(--accent);
+  border-color: color-mix(in srgb, var(--foreground) 22%, transparent);
+  color: var(--foreground);
+}
+
+.kibinotes-editor [data-file-block] .bn-add-file-button-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.kibinotes-editor [data-file-block] .bn-add-file-button-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.kibinotes-editor [data-file-block] .bn-add-file-button-text {
+  font-size: 0.8125rem; /* 13px */
+  font-weight: 500;
+}
+
+.kibinotes-editor [data-file-block] .bn-file-loading-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.kibinotes-editor [data-file-block] .bn-file-name-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background-color: var(--card);
+  color: var(--foreground);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.kibinotes-editor [data-file-block] .bn-file-name-with-icon:hover,
+.kibinotes-editor .ProseMirror-selectednode .bn-file-name-with-icon {
+  background-color: var(--accent);
+  border-color: color-mix(in srgb, var(--foreground) 22%, transparent);
+}
+
+.kibinotes-editor [data-file-block] .bn-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+.kibinotes-editor [data-file-block] .bn-file-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.kibinotes-editor [data-file-block] .bn-file-name {
+  margin: 0;
+  font-size: 0.84375rem; /* 13.5px */
+  font-weight: 500;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kibinotes-editor [data-file-block] .bn-visual-media {
+  border-radius: 8px;
+  max-width: 100%;
+}
+
+.kibinotes-editor [data-file-block] .bn-visual-media-wrapper:has(> .kibinotes-video-embed) {
+  width: 100%;
+}
+
+.kibinotes-editor [data-file-block] .kibinotes-video-embed {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.kibinotes-editor [data-file-block] .kibinotes-video-embed iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.kibinotes-editor [data-file-block] .bn-file-caption {
+  padding-top: 6px;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+
+.kibinotes-editor [data-file-block] .bn-resize-handle {
+  background-color: var(--primary);
+  border: 1.5px solid var(--background);
+  border-radius: 999px;
+  width: 6px;
+  height: 36px;
+}
+
+.kibinotes-editor .bn-shadcn .bn-file-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 8px 24px -4px rgb(0 0 0 / 0.12), 0 2px 6px -1px rgb(0 0 0 / 0.06);
+}
+
+.dark .kibinotes-editor .bn-shadcn .bn-file-panel {
+  box-shadow: 0 10px 28px -4px rgb(0 0 0 / 0.45), 0 2px 8px -1px rgb(0 0 0 / 0.3);
+}

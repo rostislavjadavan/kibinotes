@@ -215,6 +215,17 @@ export interface CreateApiKeyResponse {
   secret: string
 }
 
+export interface UploadRecord {
+  id: string
+  workspaceId: string
+  filename: string
+  mimeType: string
+  sizeBytes: number
+  url: string
+  inline: boolean
+  createdAt: string
+}
+
 export class ApiError extends Error {
   status: number
   code?: string
@@ -237,11 +248,12 @@ export function isVersionConflictError(
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData
   const res = await fetch(path, {
     credentials: 'same-origin',
     headers: {
       'X-Kibinotes-Client-ID': CLIENT_ID,
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
     ...init,
@@ -560,5 +572,18 @@ export const api = {
       request<void>(`/api/keys/${encodeURIComponent(keyId)}`, {
         method: 'DELETE',
       }),
+  },
+  uploads: {
+    upload: (workspaceId: string, file: File) => {
+      const form = new FormData()
+      form.append('file', file, file.name)
+      return request<UploadRecord>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/uploads`,
+        {
+          method: 'POST',
+          body: form,
+        },
+      )
+    },
   },
 }

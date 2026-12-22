@@ -58,6 +58,8 @@ make build
 |---|---|---|
 | `APP_ADDRESS` | `:8080` | HTTP listen address |
 | `DATABASE_PATH` | `./kibinotes.db` | Path to the SQLite database file |
+| `UPLOADS_DIR` | `./uploads` | Local directory for uploaded media and file attachments (grouped per workspace) |
+| `MAX_UPLOAD_MB` | `25` | Maximum single file upload size in MiB (`1`–`512`) |
 | `COOKIE_SECURE` | `false` | Set `true` when serving over HTTPS |
 | `ALLOW_SIGNUP` | `true` | Set `false` to disable new user sign-ups (existing accounts can still sign in) |
 

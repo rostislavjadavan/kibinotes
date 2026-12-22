@@ -13,6 +13,7 @@ import (
 	"kibinotes/internal/db"
 	"kibinotes/internal/documents"
 	"kibinotes/internal/server"
+	"kibinotes/internal/uploads"
 	"kibinotes/internal/workspaces"
 )
 
@@ -36,10 +37,12 @@ func main() {
 	}
 
 	docRepo := documents.NewRepository(conn)
+	uploadsRepo := uploads.NewRepository(conn, uploads.NewLocalFSStore(cfg.UploadsDir))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Periodically purge trashed documents (>30d) and expired revisions (>30d, keeping >=30 per doc).
+	// Periodically purge trashed documents (>30d), expired revisions (>30d, keeping >=30 per doc),
+	// and unreferenced orphan uploads (>24h).
 	go func() {
 		runPurge := func() {
 			n, err := docRepo.PurgeExpired(ctx)
@@ -53,6 +56,12 @@ func main() {
 				slog.Error("purge expired revisions", "error", err)
 			} else if revPurged > 0 {
 				slog.Info("purged expired document revisions", "count", revPurged)
+			}
+			uploadsPurged, err := uploadsRepo.PurgeOrphans(ctx, 24*time.Hour)
+			if err != nil {
+				slog.Error("purge orphan uploads", "error", err)
+			} else if uploadsPurged > 0 {
+				slog.Info("purged orphan uploads", "count", uploadsPurged)
 			}
 		}
 		runPurge()
@@ -74,9 +83,11 @@ func main() {
 		docRepo,
 		databases.NewRepository(conn),
 		apikeys.NewRepository(conn),
+		uploadsRepo,
 		server.Options{
-			CookieSecure:  cfg.CookieSecure,
-			DisableSignup: !cfg.AllowSignup,
+			CookieSecure:   cfg.CookieSecure,
+			DisableSignup:  !cfg.AllowSignup,
+			MaxUploadBytes: cfg.MaxUploadBytes,
 		},
 	)
 	if err := app.Start(cfg.Address); err != nil {

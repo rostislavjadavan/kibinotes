@@ -12,6 +12,7 @@ import {
   SmilePlus,
   Table2,
   Upload,
+  X,
 } from 'lucide-react'
 import { filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from '@blocknote/core'
 import { SideMenuExtension } from '@blocknote/core/extensions'
@@ -40,6 +41,7 @@ import {
   type DocumentTreeItem,
 } from '@/api/client'
 import { extractPlainText, kibinotesSchema, parseInitialBlocks } from '@/lib/blocks'
+import { parseVideoEmbedUrl } from '@/lib/videoEmbed'
 import type { Theme } from '@/hooks/useTheme'
 import { DocumentIcon, hasCustomIcon, IconPicker } from '@/components/DocumentIcon'
 import { PageLinkContext } from '@/components/PageLinkInline'
@@ -179,13 +181,67 @@ export function DocumentEditor({
   } | null>(null)
   const [resolvingConflict, setResolvingConflict] = useState<'reload' | 'copy' | 'overwrite' | null>(null)
   const [conflictError, setConflictError] = useState<string | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const uploadErrorTimerRef = useRef<number | null>(null)
   const titleInputRef = useRef<HTMLTextAreaElement>(null)
   const editorContainerRef = useRef<HTMLDivElement>(null)
   const initialContent = useMemo(() => parseInitialBlocks(doc.contentJson), [doc.contentJson])
 
+  const showUploadError = useCallback((message: string) => {
+    setUploadError(message)
+    if (uploadErrorTimerRef.current !== null) {
+      window.clearTimeout(uploadErrorTimerRef.current)
+    }
+    uploadErrorTimerRef.current = window.setTimeout(() => {
+      setUploadError(null)
+      uploadErrorTimerRef.current = null
+    }, 6000)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (uploadErrorTimerRef.current !== null) {
+        window.clearTimeout(uploadErrorTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      setUploadError(null)
+      try {
+        const uploaded = await api.uploads.upload(workspaceId, file)
+        // Non-inline types (e.g. SVG, HTML, archives, docs) and PDFs cannot render in <img>/<video>/<audio>,
+        // so coerce them to a clean downloadable/new-tab 'file' attachment block.
+        if (!uploaded.inline || uploaded.mimeType === 'application/pdf') {
+          return {
+            type: 'file',
+            props: {
+              url: uploaded.url,
+              name: uploaded.filename,
+            },
+          }
+        }
+        return {
+          props: {
+            url: uploaded.url,
+            name: uploaded.filename,
+          },
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to upload file.'
+        showUploadError(msg)
+        throw err
+      }
+    },
+    [workspaceId, showUploadError],
+  )
+
   const editor = useCreateBlockNote({
     schema: kibinotesSchema,
     initialContent,
+    uploadFile: handleUploadFile,
     extensions: [syntaxHighlighter],
     dropCursor: multiColumnDropCursor,
     dictionary: {
@@ -399,6 +455,61 @@ export function DocumentEditor({
     return () => container.removeEventListener('click', handleClickCapture, true)
   }, [onNavigateInternal])
 
+  // Double-clicking a file attachment block opens it in a new tab (inline for PDFs, download for others).
+  useEffect(() => {
+    const container = editorContainerRef.current
+    if (!container) return
+    const handleDoubleClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      const filePill = target?.closest('.bn-file-name-with-icon')
+      if (!filePill || !container.contains(filePill)) return
+      const blockEl = filePill.closest('.bn-block[data-id]') as HTMLElement | null
+      const blockId = blockEl?.getAttribute('data-id')
+      if (!blockId) return
+      const block = editor.getBlock(blockId)
+      if (block && block.type === 'file') {
+        const url = typeof block.props?.url === 'string' ? block.props.url.trim() : ''
+        if (url && !url.toLowerCase().startsWith('javascript:')) {
+          window.open(url, '_blank', 'noopener,noreferrer')
+        }
+      }
+    }
+    container.addEventListener('dblclick', handleDoubleClick)
+    return () => container.removeEventListener('dblclick', handleDoubleClick)
+  }, [editor])
+
+  // Pasting a standalone YouTube or Vimeo URL into an empty paragraph embeds it as a video block.
+  useEffect(() => {
+    const container = editorContainerRef.current
+    if (!container) return
+    const handlePasteCapture = (e: ClipboardEvent) => {
+      if (e.clipboardData?.files && e.clipboardData.files.length > 0) return
+      const text = e.clipboardData?.getData('text/plain')?.trim() ?? ''
+      if (!text || /\s/.test(text)) return
+      const embed = parseVideoEmbedUrl(text)
+      if (!embed) return
+
+      const pos = editor.getTextCursorPosition()
+      const currentBlock = pos?.block
+      if (!currentBlock || currentBlock.type !== 'paragraph') return
+      const isEmpty =
+        !Array.isArray(currentBlock.content) || currentBlock.content.length === 0
+      if (!isEmpty) return
+
+      e.preventDefault()
+      e.stopPropagation()
+      editor.updateBlock(currentBlock, {
+        type: 'video',
+        props: {
+          url: text,
+          name: embed.provider === 'youtube' ? 'YouTube video' : 'Vimeo video',
+        },
+      })
+    }
+    container.addEventListener('paste', handlePasteCapture, true)
+    return () => container.removeEventListener('paste', handlePasteCapture, true)
+  }, [editor])
+
   const handleTitleChange = (value: string) => {
     const singleLine = value.replace(/[\r\n]+/g, ' ')
     setTitle(singleLine)
@@ -569,7 +680,16 @@ export function DocumentEditor({
 
   const getSlashMenuItems = useCallback(
     async (query: string): Promise<DefaultReactSuggestionItem[]> => {
-      const defaults = getDefaultReactSlashMenuItems(editor)
+      const defaults = getDefaultReactSlashMenuItems(editor).map((item) => {
+        if (item.title === 'Video') {
+          return {
+            ...item,
+            subtext: 'Upload a video or embed YouTube / Vimeo',
+            aliases: [...(item.aliases ?? []), 'youtube', 'vimeo', 'embed'],
+          }
+        }
+        return item
+      })
       const multiColumnItems = getMultiColumnSlashMenuItems(editor)
       const calloutItem: DefaultReactSuggestionItem = {
         title: 'Callout',
@@ -752,6 +872,26 @@ export function DocumentEditor({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {uploadError && (
+          <div
+            role="alert"
+            className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-[13px] text-destructive"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span className="truncate">Upload failed: {uploadError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUploadError(null)}
+              aria-label="Dismiss upload error"
+              className="rounded p-0.5 text-destructive/80 transition-colors hover:bg-destructive/15 hover:text-destructive cursor-pointer"
+            >
+              <X className="size-3.5" />
+            </button>
           </div>
         )}
 

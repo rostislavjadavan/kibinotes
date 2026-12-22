@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"kibinotes/internal/auth"
@@ -118,8 +119,24 @@ func (a *App) handleUpdatePassword(c echo.Context) error {
 
 func (a *App) handleDeleteAccount(c echo.Context) error {
 	user := currentUser(c)
+	var workspaceIDs []string
+	if a.uploads != nil {
+		ids, err := a.uploads.ListOwnerWorkspaceIDs(c.Request().Context(), user.ID)
+		if err != nil {
+			slog.Warn("failed to list user workspaces before account delete", "userId", user.ID, "error", err)
+		} else {
+			workspaceIDs = ids
+		}
+	}
 	if err := a.auth.DeleteAccount(c.Request().Context(), user.ID); err != nil {
 		return err
+	}
+	if a.uploads != nil {
+		for _, wsID := range workspaceIDs {
+			if cleanupErr := a.uploads.DeleteWorkspaceFiles(c.Request().Context(), wsID); cleanupErr != nil {
+				slog.Warn("failed to remove workspace upload directory after account delete", "workspaceId", wsID, "error", cleanupErr)
+			}
+		}
 	}
 	a.clearSessionCookie(c)
 	return c.NoContent(http.StatusNoContent)

@@ -5,8 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +21,7 @@ import (
 	"kibinotes/internal/db"
 	"kibinotes/internal/documents"
 	"kibinotes/internal/server"
+	"kibinotes/internal/uploads"
 	"kibinotes/internal/workspaces"
 )
 
@@ -36,6 +41,7 @@ func newTestServer(t *testing.T) http.Handler {
 		documents.NewRepository(conn),
 		databases.NewRepository(conn),
 		apikeys.NewRepository(conn),
+		uploads.NewRepository(conn, uploads.NewLocalFSStore(t.TempDir())),
 		server.Options{},
 	)
 	return app.Handler()
@@ -445,6 +451,7 @@ func TestDisableSignupBlocksRegistrationButAllowsLogin(t *testing.T) {
 		documents.NewRepository(conn),
 		databases.NewRepository(conn),
 		apikeys.NewRepository(conn),
+		uploads.NewRepository(conn, uploads.NewLocalFSStore(t.TempDir())),
 		server.Options{DisableSignup: true},
 	).Handler()
 
@@ -1086,5 +1093,239 @@ func TestDocumentRevisionsHTTPAndAuth(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
 	if len(listResp.Revisions) < 2 || listResp.Revisions[0].Reason != documents.RevisionReasonBeforeRestore || listResp.Revisions[0].Title != "Edited by Agent" {
 		t.Fatalf("expected before_restore revision of 'Edited by Agent', got %+v", listResp.Revisions)
+	}
+}
+
+func doMultipartUpload(
+	t *testing.T,
+	handler http.Handler,
+	path, filename string,
+	data []byte,
+	cookies []*http.Cookie,
+	bearer string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := io.Copy(part, bytes.NewReader(data)); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	for _, ck := range cookies {
+		req.AddCookie(ck)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestUploadsHTTPFlowSecurityAndCleanup(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := db.Migrate(context.Background(), conn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	uploadsDir := t.TempDir()
+	h := server.New(
+		auth.NewService(conn),
+		workspaces.NewRepository(conn),
+		documents.NewRepository(conn),
+		databases.NewRepository(conn),
+		apikeys.NewRepository(conn),
+		uploads.NewRepository(conn, uploads.NewLocalFSStore(uploadsDir)),
+		server.Options{MaxUploadBytes: 4096},
+	).Handler()
+
+	// Alice and Bob sign up.
+	rec := doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "alice_up", "password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("signup alice: %d %s", rec.Code, rec.Body.String())
+	}
+	aliceCookies := rec.Result().Cookies()
+	var aliceSignup struct {
+		DefaultWorkspaceID string `json:"defaultWorkspaceId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceSignup)
+	wsID := aliceSignup.DefaultWorkspaceID
+
+	// Create a second workspace so we can test workspace deletion disk cleanup.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces", map[string]string{"name": "Media WS"}, aliceCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create second workspace: %d %s", rec.Code, rec.Body.String())
+	}
+	var ws2 workspaces.Workspace
+	_ = json.Unmarshal(rec.Body.Bytes(), &ws2)
+
+	rec = doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "bob_up", "password": "password123",
+	}, nil)
+	bobCookies := rec.Result().Cookies()
+
+	// 1. Upload a real PNG into ws2.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R'}
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws2.ID+"/uploads", "diagram.png", pngBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 uploading png, got %d %s", rec.Code, rec.Body.String())
+	}
+	var pngUp uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &pngUp)
+	if pngUp.MimeType != "image/png" || !pngUp.Inline || pngUp.URL != "/api/uploads/"+pngUp.ID {
+		t.Fatalf("unexpected png upload response: %+v", pngUp)
+	}
+
+	// Verify disk layout: <uploadsDir>/<workspaceId>/<uploadId>.png.
+	expectedDiskFile := filepath.Join(uploadsDir, ws2.ID, pngUp.ID+".png")
+	if _, err := os.Stat(expectedDiskFile); err != nil {
+		t.Fatalf("expected file at %s: %v", expectedDiskFile, err)
+	}
+
+	// Serve PNG -> inline, nosniff, immutable cache.
+	rec = doJSON(t, h, http.MethodGet, pngUp.URL, nil, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 serving png, got %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Type") != "image/png" ||
+		!strings.HasPrefix(rec.Header().Get("Content-Disposition"), "inline") ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected png serve headers: %+v", rec.Header())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Fatalf("served png body mismatch")
+	}
+
+	// Range request support (206 Partial Content).
+	rangeReq := httptest.NewRequest(http.MethodGet, pngUp.URL, nil)
+	rangeReq.Header.Set("Range", "bytes=0-3")
+	for _, ck := range aliceCookies {
+		rangeReq.AddCookie(ck)
+	}
+	rangeRec := httptest.NewRecorder()
+	h.ServeHTTP(rangeRec, rangeReq)
+	if rangeRec.Code != http.StatusPartialContent || !bytes.Equal(rangeRec.Body.Bytes(), pngBytes[:4]) {
+		t.Fatalf("expected 206 partial content with first 4 bytes, got %d %x", rangeRec.Code, rangeRec.Body.Bytes())
+	}
+
+	// 2. Upload real PDF -> served inline in new tab.
+	pdfBytes := []byte("%PDF-1.7\n%hello\n%%EOF\n")
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+wsID+"/uploads", "notes.pdf", pdfBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload pdf: %d %s", rec.Code, rec.Body.String())
+	}
+	var pdfUp uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &pdfUp)
+	rec = doJSON(t, h, http.MethodGet, pdfUp.URL, nil, aliceCookies)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/pdf" || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "inline") {
+		t.Fatalf("expected inline pdf, got %d headers=%+v", rec.Code, rec.Header())
+	}
+
+	// 3. Upload HTML disguised as .png AND an SVG -> both accepted as attachments, NEVER served inline!
+	htmlBytes := []byte("<html><body><script>alert(1)</script></body></html>")
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+wsID+"/uploads", "spoofed.png", htmlBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload spoofed html: %d %s", rec.Code, rec.Body.String())
+	}
+	var htmlUp uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &htmlUp)
+	if htmlUp.Inline {
+		t.Fatalf("spoofed html must not be marked inline")
+	}
+	rec = doJSON(t, h, http.MethodGet, htmlUp.URL, nil, aliceCookies)
+	if rec.Code != http.StatusOK ||
+		rec.Header().Get("Content-Type") != "application/octet-stream" ||
+		!strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment") ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("expected sandboxed attachment for spoofed html, got %d headers=%+v", rec.Code, rec.Header())
+	}
+
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+wsID+"/uploads", "vector.svg", svgBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload svg: %d %s", rec.Code, rec.Body.String())
+	}
+	var svgUp uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &svgUp)
+	if svgUp.Inline {
+		t.Fatalf("svg must not be marked inline")
+	}
+	rec = doJSON(t, h, http.MethodGet, svgUp.URL, nil, aliceCookies)
+	if rec.Code != http.StatusOK ||
+		rec.Header().Get("Content-Type") != "application/octet-stream" ||
+		!strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment") ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("expected sandboxed attachment for svg, got %d headers=%+v", rec.Code, rec.Header())
+	}
+
+	// 4. Oversize file (> 4096 bytes) -> 413 Request Entity Too Large.
+	bigData := bytes.Repeat([]byte("x"), 5000)
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+wsID+"/uploads", "huge.bin", bigData, aliceCookies, "")
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversize upload, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Auth & authorization boundaries: unauthenticated -> 401, Bob -> 404.
+	rec = doJSON(t, h, http.MethodGet, pngUp.URL, nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth, got %d", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodGet, pngUp.URL, nil, bobCookies)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for Bob fetching Alice's upload, got %d", rec.Code)
+	}
+
+	// 6. API key read-only & workspace scope boundaries.
+	rec = doJSON(t, h, http.MethodPost, "/api/keys", map[string]any{
+		"name":          "Scoped RO",
+		"allowApi":      true,
+		"allowMcp":      false,
+		"permission":    "read",
+		"allWorkspaces": false,
+		"workspaceIds":  []string{wsID},
+	}, aliceCookies)
+	var roKey struct {
+		Secret string `json:"secret"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &roKey)
+
+	// Read-only key cannot upload.
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+wsID+"/uploads", "ro.txt", []byte("hi"), nil, roKey.Secret)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 uploading with read-only key, got %d", rec.Code)
+	}
+	// Key scoped to wsID can read pdfUp (wsID) but gets 403 for pngUp (ws2).
+	rec = doBearerJSON(t, h, http.MethodGet, pdfUp.URL, roKey.Secret, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 reading upload in allowed workspace, got %d", rec.Code)
+	}
+	rec = doBearerJSON(t, h, http.MethodGet, pngUp.URL, roKey.Secret, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 reading upload outside key workspace scope, got %d", rec.Code)
+	}
+
+	// 7. Deleting ws2 removes its upload directory from disk.
+	rec = doJSON(t, h, http.MethodDelete, "/api/workspaces/"+ws2.ID, nil, aliceCookies)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting ws2, got %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(uploadsDir, ws2.ID)); !os.IsNotExist(err) {
+		t.Fatalf("expected ws2 upload directory deleted from disk, stat err=%v", err)
 	}
 }

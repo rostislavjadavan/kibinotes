@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"kibinotes/internal/workspaces"
@@ -80,7 +81,8 @@ func (a *App) handleRenameWorkspace(c echo.Context) error {
 
 func (a *App) handleDeleteWorkspace(c echo.Context) error {
 	user := currentUser(c)
-	err := a.workspaces.Delete(c.Request().Context(), user.ID, c.Param("workspaceId"))
+	workspaceID := c.Param("workspaceId")
+	err := a.workspaces.Delete(c.Request().Context(), user.ID, workspaceID)
 	if err != nil {
 		switch {
 		case errors.Is(err, workspaces.ErrNotFound):
@@ -89,6 +91,11 @@ func (a *App) handleDeleteWorkspace(c echo.Context) error {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		default:
 			return err
+		}
+	}
+	if a.uploads != nil {
+		if cleanupErr := a.uploads.DeleteWorkspaceFiles(c.Request().Context(), workspaceID); cleanupErr != nil {
+			slog.Warn("failed to remove workspace upload directory", "workspaceId", workspaceID, "error", cleanupErr)
 		}
 	}
 	return c.NoContent(http.StatusNoContent)

@@ -14,5 +14,6 @@
 
 /*.db
 /*.db-*
+/uploads/
 .env
 

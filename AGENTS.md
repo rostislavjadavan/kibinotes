@@ -58,7 +58,7 @@ Keep the Mosaic Stack Starter deployment contract intact:
 - Always call relative `/api/...` URLs so dev and production share the same origin and cookies.
 - Render modal overlays via `createPortal(..., document.body)` (`components/ui/dialog.tsx`) so sidebar CSS transforms cannot trap fixed dialogs.
 - **Design & Icon Consistency (`docs/design.md`):** Follow [`docs/design.md`](./docs/design.md) for chrome typography (`11px` group headers, `12px` meta, `13px` controls/menus) and **always use Tailwind `size-*` (`size-3`, `size-3.5`, `size-4`) on SVG icons** (never `h-* w-*` alone) so `@blocknote/shadcn`'s `svg:not([class*=size-])` rule never inflates icons to `24px`.
-- **BlockNote v1 schema:** Strip media blocks (`image`, `video`, `audio`, `file`) from the BlockNote schema and slash menu until Iteration 2 media support is implemented.
+- **Media & File Uploads:** BlockNote media blocks (`image`, `video`, `audio`, `file`) upload via `POST /api/workspaces/:workspaceId/uploads` (`<UPLOADS_DIR>/<workspaceId>/<uuid><ext>`) and serve via authenticated `GET /api/uploads/:uploadId` with strict magic-byte inline allowlisting and sandboxed download headers for all other file types.
 - **Autosave:** Debounce editor & title updates, show clear save state, and flush pending changes on document switch and unload.
 
 ---

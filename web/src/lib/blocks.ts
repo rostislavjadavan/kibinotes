@@ -11,19 +11,13 @@ import { CalloutBlock } from '@/components/CalloutBlock'
 import { ChildPagesBlock } from '@/components/ChildPagesBlock'
 import { DatabaseBlock } from '@/components/database/DatabaseBlock'
 import { PageLinkInline } from '@/components/PageLinkInline'
-
-const {
-  image: _image,
-  video: _video,
-  audio: _audio,
-  file: _file,
-  ...nonMediaBlockSpecs
-} = defaultBlockSpecs
+import { createEmbeddableVideoBlockSpec } from '@/lib/videoEmbed'
 
 export const kibinotesSchema = withMultiColumn(
   BlockNoteSchema.create({
     blockSpecs: {
-      ...nonMediaBlockSpecs,
+      ...defaultBlockSpecs,
+      video: createEmbeddableVideoBlockSpec(),
       codeBlock: createCodeBlockSpec(codeBlockOptions),
       callout: CalloutBlock(),
       childPages: ChildPagesBlock(),
@@ -121,7 +115,24 @@ export function extractPlainText(blocks: unknown): string {
   const visit = (items: unknown[]) => {
     for (const block of items) {
       if (!block || typeof block !== 'object') continue
-      const b = block as { content?: unknown; children?: unknown[] }
+      const b = block as {
+        type?: unknown
+        props?: Record<string, unknown>
+        content?: unknown
+        children?: unknown[]
+      }
+      if (
+        (b.type === 'image' || b.type === 'video' || b.type === 'audio' || b.type === 'file') &&
+        b.props &&
+        typeof b.props === 'object'
+      ) {
+        if (typeof b.props.name === 'string' && b.props.name.trim()) {
+          parts.push(b.props.name.trim())
+        }
+        if (typeof b.props.caption === 'string' && b.props.caption.trim()) {
+          parts.push(b.props.caption.trim())
+        }
+      }
       if (b.content) {
         collectInlineText(b.content, parts)
       }

@@ -48,8 +48,17 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 | `GET /api/workspaces` | — | `200` `{ workspaces: [{ id, ownerId, name, icon, color, rootDocumentId, createdAt, updatedAt }] }` |
 | `POST /api/workspaces` | `{ name }` | `201` Creates workspace + root document transactionally |
 | `PATCH /api/workspaces/:workspaceId` | `{ name?, icon?, color? }` | `200` Updates workspace name (1–80 chars), icon (`[a-zA-Z0-9_:-]{0,96}`), or color (`""`, `none`, `default`, `slate`, `red`, `orange`, `amber`, `green`, `teal`, `blue`, `indigo`, `purple`, `pink`) |
-| `DELETE /api/workspaces/:workspaceId` | — | `204` Deletes workspace & FTS entries (`400` if last remaining workspace) |
+| `DELETE /api/workspaces/:workspaceId` | — | `204` Deletes workspace, FTS entries, and workspace upload directory on disk (`400` if last remaining workspace) |
 | `GET /api/workspaces/:workspaceId/events` | Optional `?clientId=...` | `200` `text/event-stream` SSE stream emitting workspace mutations (`connected`, `document.created`, `document.updated`, `document.moved`, `document.deleted`, `document.restored`, `trash.changed`, `database.updated`) with 25s heartbeats; suppresses echo back to the originating `clientId` (`X-Kibinotes-Client-ID` header) |
+
+---
+
+## Media & File Uploads
+
+| Method & Path | Request Body | Response / Notes |
+|---|---|---|
+| `POST /api/workspaces/:workspaceId/uploads` | `multipart/form-data` with `file` field | `201` Stores file under `<UPLOADS_DIR>/<workspaceId>/<uuid><ext>` (up to `MAX_UPLOAD_MB`, default `25 MB`; `413` if exceeded), sniffs MIME type from magic bytes, and returns `{ id, workspaceId, filename, mimeType, sizeBytes, url: "/api/uploads/<id>", inline, createdAt }` |
+| `GET /api/uploads/:uploadId` | — | `200` / `206` Authenticated, owner- & workspace-scoped binary stream via `http.ServeContent` (supports HTTP `Range` seeking) with `X-Content-Type-Options: nosniff` and immutable private caching. Inline-safe types (`png`, `jpeg`, `webp`, `gif`, `avif`, `mp4`, `webm`, `ogg`, `mov`, `mp3`, `wav`, `m4a`/`aac`, `flac`, `pdf`) serve with `Content-Disposition: inline`; all other types (including `.svg`, `.html`, archives, configs) serve strictly as `application/octet-stream` with `Content-Disposition: attachment` and `Content-Security-Policy: sandbox; default-src 'none'` |
 
 ---
 

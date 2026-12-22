@@ -2,10 +2,9 @@
 
 ## Planned Future Iterations
 
-### Iteration 2 — Media (Images & Files)
-- Local file storage directory (`DATA_DIR/uploads` or SQLite blob store) with `POST /api/workspaces/:workspaceId/uploads` and auth-checked `GET /api/uploads/:id`.
-- Wire BlockNote's `uploadFile` handler and re-enable image/file blocks in `kibinotesSchema`.
-- MIME type & size validation, raised Echo body limit for upload routes, and orphan cleanup on permanent document/workspace deletion.
+### Iteration 2 — Page Covers & Remaining Media Polish
+- Page cover images (custom upload / stock photo picker cached locally / reposition / remove) and Database Gallery view.
+- Optional object storage backend (S3/R2) implementing `uploads.Store`.
 
 ### Upcoming & Backlog
 - **Database enhancements:** Gallery view (once page cover images land in Iteration 2), Side Peek / Center Peek row preview modals, and linked views of existing databases.
@@ -45,3 +44,4 @@
 - **2026-12-16 — Multi-Device Sync & Optimistic Concurrency:** Added migration `8` (`documents.version`), optimistic concurrency checks (`expectedVersion` returning `409 Conflict` with `{ code: "version_conflict", current }`), an in-memory per-workspace SSE hub (`internal/events`, `GET /api/workspaces/:workspaceId/events`) with `X-Kibinotes-Client-ID` echo suppression publishing across REST and MCP writes, automatic catch-up refresh on SSE events/reconnect plus `visibilitychange`, `window.focus`, and `online` (keeping idle pages, sidebar tree, Trash badge, and inline databases live), and an inline editor conflict resolution banner (**Load latest**, **Save my edits as a copy**, or **Overwrite with mine**).
 - **2026-12-16 — Document Version History:** Added migration `9` (`document_revisions`), automatic coalesced snapshots (`auto` every 10 minutes, `device_switch` on cross-tab/device edits, `api_mcp` with API key attribution, `before_overwrite` on conflict force-saves, `before_restore` before rollbacks, and `manual` snapshots), 30-day / min-30 retention pruning in the 6-hour maintenance loop, revision list/get/create/restore REST endpoints, and the top-bar **History** split-pane modal (`VersionHistoryModal`) with read-only BlockNote **Preview**, line-level **Diff vs current**, **Restore version**, and **Save as new page**.
 - **2026-12-19 — Brand Logo, Favicon & Charcoal Palette:** Wired `assets/kibinotes_icon_512.png` as the app favicon (`/favicon.ico`, `/static/app/favicon.png`, `apple-touch-icon`), auth screen brand mark, and subtle header icon in **User settings**; embedded `assets/kibinotes_logo.png` in `README.md`; unified light and dark theme tokens in `styles.css` around the logo's warm charcoal (`#38382e`).
+- **2026-12-21 — Inline Media, YouTube/Vimeo Embeds & File Attachments:** Added migration `10` (`uploads`), `UPLOADS_DIR` (default `./uploads`, workspace-folder layout `<UPLOADS_DIR>/<workspaceId>/<uuid><ext>`) and `MAX_UPLOAD_MB` (default `25`) configuration, `internal/uploads` (`Store` interface + `LocalFSStore`, magic-byte MIME sniffing, strict inline rendering allowlist vs. sandboxed forced-download attachments, workspace/account disk cleanup, and 24h revision-aware orphan purge), authenticated `POST /api/workspaces/:workspaceId/uploads` and `GET /api/uploads/:uploadId` (`http.ServeContent` with HTTP `Range` support), re-enabled BlockNote `image`/`video`/`audio`/`file` blocks with drag-and-drop/paste uploads, direct YouTube & Vimeo 16:9 privacy-enhanced iframe embeds (via `/video` / `/youtube` / `/vimeo` → **Embed** or pasting a bare URL on an empty line), automatic safe `file`-block coercion for non-inline/PDF files, double-click open-in-new-tab, FTS5 filename/caption indexing, and warm charcoal media styling.

@@ -227,6 +227,20 @@ CREATE TABLE document_revisions (
 CREATE INDEX idx_document_revisions_doc_created ON document_revisions(document_id, created_at DESC, id DESC);
 CREATE INDEX idx_document_revisions_workspace_created ON document_revisions(workspace_id, created_at DESC);
 `},
+	{10, "add_uploads", `
+CREATE TABLE uploads (
+    id           TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    owner_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    filename     TEXT NOT NULL,
+    mime_type    TEXT NOT NULL,
+    size_bytes   INTEGER NOT NULL,
+    storage_key  TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_uploads_workspace_id ON uploads(workspace_id);
+CREATE INDEX idx_uploads_created_at ON uploads(created_at);
+`},
 }
 
 func Migrate(ctx context.Context, conn *sql.DB) error {

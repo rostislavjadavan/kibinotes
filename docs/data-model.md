@@ -130,6 +130,19 @@ CREATE TABLE api_key_workspaces (
     PRIMARY KEY (api_key_id, workspace_id)
 );
 CREATE INDEX idx_api_key_workspaces_workspace_id ON api_key_workspaces(workspace_id);
+
+CREATE TABLE uploads (
+    id           TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    owner_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    filename     TEXT NOT NULL,
+    mime_type    TEXT NOT NULL,
+    size_bytes   INTEGER NOT NULL,
+    storage_key  TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_uploads_workspace_id ON uploads(workspace_id);
+CREATE INDEX idx_uploads_created_at ON uploads(created_at);
 ```
 
 ## Full-Text Search (FTS5)
@@ -164,3 +177,4 @@ CREATE VIRTUAL TABLE documents_fts USING fts5(
 | `7` | `database_show_title_and_drop_gallery` | Adds `databases.show_title` (`1` default) and narrows `database_views.type` to `table`, `list`, `board` |
 | `8` | `add_document_version` | Adds `documents.version INTEGER NOT NULL DEFAULT 1` for optimistic concurrency conflict detection |
 | `9` | `add_document_revisions` | Adds `document_revisions` table and indexes for coalesced document version history snapshots |
+| `10` | `add_uploads` | Adds `uploads` table and indexes for workspace-scoped media and file attachment metadata |

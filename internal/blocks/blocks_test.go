@@ -305,3 +305,32 @@ func TestNormalizeDatabaseBlockAndSchema(t *testing.T) {
 		t.Fatalf("expected database block documented in SchemaDocument: %s", string(schemaBytes))
 	}
 }
+
+func TestNormalizeMediaBlocksAndFTSExtraction(t *testing.T) {
+	raw := `[
+		{"id":"img-1","type":"image","props":{"url":"/api/uploads/u1","name":"architecture.png","caption":"System topology"}},
+		{"id":"file-1","type":"file","props":{"url":"/api/uploads/u2","name":"Q4-Budget.pdf","caption":"Final numbers"}}
+	]`
+	normalized, plainText, err := Normalize([]byte(raw))
+	if err != nil {
+		t.Fatalf("Normalize media blocks: %v", err)
+	}
+	for _, want := range []string{"architecture.png", "System topology", "Q4-Budget.pdf", "Final numbers"} {
+		if !strings.Contains(plainText, want) {
+			t.Fatalf("expected %q in extracted plainText %q", want, plainText)
+		}
+	}
+	if !strings.Contains(normalized, `"/api/uploads/u1"`) || !strings.Contains(normalized, `"Q4-Budget.pdf"`) {
+		t.Fatalf("expected media props preserved in %s", normalized)
+	}
+
+	schemaBytes, err := json.Marshal(SchemaDocument())
+	if err != nil {
+		t.Fatalf("marshal schema: %v", err)
+	}
+	for _, blockType := range []string{`"image"`, `"video"`, `"audio"`, `"file"`} {
+		if !strings.Contains(string(schemaBytes), blockType) {
+			t.Fatalf("expected %s documented in SchemaDocument", blockType)
+		}
+	}
+}

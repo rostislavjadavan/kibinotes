@@ -125,7 +125,7 @@ func SchemaDocument() map[string]any {
 					},
 					"type": map[string]any{
 						"type":        "string",
-						"description": "BlockNote block type. Built-in kibinotes types: paragraph, heading, bulletListItem, numberedListItem, checkListItem, toggleListItem, codeBlock, quote, divider, table, callout, childPages, database, columnList, column. Custom block types are also preserved.",
+						"description": "BlockNote block type. Built-in kibinotes types: paragraph, heading, bulletListItem, numberedListItem, checkListItem, toggleListItem, codeBlock, quote, divider, table, image, video, audio, file, callout, childPages, database, columnList, column. Custom block types are also preserved.",
 						"examples": []string{
 							"paragraph",
 							"heading",
@@ -137,6 +137,10 @@ func SchemaDocument() map[string]any {
 							"quote",
 							"divider",
 							"table",
+							"image",
+							"video",
+							"audio",
+							"file",
 							"callout",
 							"childPages",
 							"database",
@@ -146,7 +150,7 @@ func SchemaDocument() map[string]any {
 					},
 					"props": map[string]any{
 						"type":        "object",
-						"description": "Type-specific properties (e.g. heading: {level: 1|2|3}, checkListItem: {checked: true|false}, codeBlock: {language: 'bash'}, numberedListItem: {start: 1}, callout: {backgroundColor: 'gray'|'default'|'brown'|'red'|'orange'|'yellow'|'green'|'blue'|'purple'|'pink'}, childPages: {sourceDocId: ''|'<uuid>', backgroundColor: 'transparent'|'default'|'gray'|'brown'|'red'|'orange'|'yellow'|'green'|'blue'|'purple'|'pink', excludedDocIds: ''|'id1,id2'}, database: {databaseId: '<uuid>'}, column: {width: 1}, common: {textColor, backgroundColor, textAlignment}).",
+						"description": "Type-specific properties (e.g. heading: {level: 1|2|3}, checkListItem: {checked: true|false}, codeBlock: {language: 'bash'}, numberedListItem: {start: 1}, image/video/audio/file: {url: '/api/uploads/<uuid>', name: 'photo.png', caption: '', showPreview: true, previewWidth: 512}, callout: {backgroundColor: 'gray'|'default'|'brown'|'red'|'orange'|'yellow'|'green'|'blue'|'purple'|'pink'}, childPages: {sourceDocId: ''|'<uuid>', backgroundColor: 'transparent'|'default'|'gray'|'brown'|'red'|'orange'|'yellow'|'green'|'blue'|'purple'|'pink', excludedDocIds: ''|'id1,id2'}, database: {databaseId: '<uuid>'}, column: {width: 1}, common: {textColor, backgroundColor, textAlignment}).",
 						"additionalProperties": true,
 					},
 					"content": map[string]any{

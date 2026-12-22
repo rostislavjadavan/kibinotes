@@ -145,6 +145,20 @@ func ExtractPlainTextFromBlocks(items []Block) string {
 			if b == nil {
 				continue
 			}
+			if bType, _ := b["type"].(string); bType == "image" || bType == "video" || bType == "audio" || bType == "file" {
+				if props, ok := b["props"].(map[string]any); ok {
+					if name, ok := props["name"].(string); ok {
+						if trimmed := strings.TrimSpace(name); trimmed != "" {
+							parts = append(parts, trimmed)
+						}
+					}
+					if caption, ok := props["caption"].(string); ok {
+						if trimmed := strings.TrimSpace(caption); trimmed != "" {
+							parts = append(parts, trimmed)
+						}
+					}
+				}
+			}
 			if content, ok := b["content"]; ok && content != nil {
 				collectInlineText(content, &parts)
 			}
