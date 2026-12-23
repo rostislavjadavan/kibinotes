@@ -1,3 +1,5 @@
+import { reportServerVersion } from '@/lib/appVersion'
+
 export const CLIENT_ID =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -294,6 +296,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
     ...init,
+  })
+
+  reportServerVersion({
+    version: res.headers.get('X-Kibinotes-Version'),
+    buildId: res.headers.get('X-Kibinotes-Build'),
   })
 
   if (!res.ok) {

@@ -14,6 +14,7 @@ import (
 	"kibinotes/internal/documents"
 	"kibinotes/internal/server"
 	"kibinotes/internal/uploads"
+	"kibinotes/internal/version"
 	"kibinotes/internal/workspaces"
 )
 
@@ -77,6 +78,7 @@ func main() {
 		}
 	}()
 
+	slog.Info("kibinotes starting", "version", version.Display(), "commit", version.ShortCommit())
 	app := server.New(
 		auth.NewService(conn),
 		workspaces.NewRepository(conn),

@@ -5,7 +5,9 @@ import { api, type User } from '@/api/client'
 import { AuthPage } from '@/pages/AuthPage'
 import { InvitePage } from '@/pages/InvitePage'
 import { WorkspacePage } from '@/pages/WorkspacePage'
+import { UpdateToast } from '@/components/UpdateToast'
 import { useTheme } from '@/hooks/useTheme'
+import { checkForAppUpdate, markUpdateAvailable } from '@/lib/appVersion'
 
 function HomeRedirect() {
   const navigate = useNavigate()
@@ -66,6 +68,25 @@ export function App() {
   const [user, setUser] = useState<User | null>(null)
   const [checkingAuth, setCheckingAuth] = useState(true)
   const { theme, preference, setPreference } = useTheme()
+
+  useEffect(() => {
+    const onPreloadError = (event: Event) => {
+      event.preventDefault()
+      markUpdateAvailable()
+      void checkForAppUpdate(true)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void checkForAppUpdate()
+      }
+    }
+    window.addEventListener('vite:preloadError', onPreloadError)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('vite:preloadError', onPreloadError)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -199,6 +220,7 @@ export function App() {
           element={<Navigate to={user ? '/' : '/login'} replace />}
         />
       </Routes>
+      <UpdateToast />
     </BrowserRouter>
   )
 }

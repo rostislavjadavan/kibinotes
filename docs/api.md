@@ -18,7 +18,7 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 
 | Method & Path | Request Body | Response / Notes |
 |---|---|---|
-| `GET /api/health` | — | `200` `{"status":"ok"}` (public) |
+| `GET /api/health` | — | `200` `{"status":"ok","version":"...","buildId":"..."}` (`Cache-Control: no-store`, public). All `/api/*` responses also carry `X-Kibinotes-Version` and (in production builds) `X-Kibinotes-Build` headers |
 | `GET /skill.md` | — | `200` `text/markdown; charset=utf-8` (public) — canonical kibinotes Agent Guide (`skills/kibinotes/SKILL.md`) for local agent skills (`curl` / `npx skills add`) and web agents |
 | `GET /api/auth/config` | — | `200` `{"allowSignup":true|false}` (public) |
 | `POST /api/auth/signup` | `{ username, password }` | `201` Creates user + default `Personal` workspace + `Home` root doc, sets session cookie, returns `{ user, defaultWorkspaceId, defaultDocumentId }` (`403` when `ALLOW_SIGNUP=false`) |
@@ -58,7 +58,7 @@ All JSON endpoints live under `/api`, and the Streamable HTTP MCP server lives a
 | `GET /api/invites/:token` | — | `200` Public preview (`{ workspaceId, workspaceName, workspaceIcon, workspaceColor, role, invitedBy, expiresAt, alreadyMember }`; `404` if invalid/expired/used) |
 | `POST /api/invites/:token/accept` | — | `200` Session-only. Joins authenticated user to workspace and consumes invite (returns `{ workspace }`; does not consume if already a member) |
 | `POST /api/invites/:token/signup` | `{ username, password }` | `201` Public (allowed even when `ALLOW_SIGNUP=false`). Atomically creates account + `Personal` workspace, joins invited workspace, consumes invite, sets session cookie |
-| `GET /api/workspaces/:workspaceId/events` | Optional `?clientId=...` | `200` `text/event-stream` SSE stream emitting workspace mutations (`connected`, `document.created`, `document.updated`, `document.moved`, `document.deleted`, `document.restored`, `trash.changed`, `database.updated`, `workspace.updated`) with 25s heartbeats; suppresses echo back to the originating `clientId` (`X-Kibinotes-Client-ID` header) |
+| `GET /api/workspaces/:workspaceId/events` | Optional `?clientId=...` | `200` `text/event-stream` SSE stream emitting workspace mutations (`connected` with `{ workspaceId, version, buildId? }`, `document.created`, `document.updated`, `document.moved`, `document.deleted`, `document.restored`, `trash.changed`, `database.updated`, `workspace.updated`) with 25s heartbeats; suppresses echo back to the originating `clientId` (`X-Kibinotes-Client-ID` header) |
 
 ---
 

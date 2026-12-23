@@ -43,6 +43,7 @@ import { VersionHistoryModal } from '@/components/VersionHistoryModal'
 import { UserSettingsDialog } from '@/components/UserSettingsDialog'
 import { Button } from '@/components/ui/button'
 import type { Theme, ThemePreference } from '@/hooks/useTheme'
+import { registerBeforeReloadFlush, reportServerVersion } from '@/lib/appVersion'
 import { cn } from '@/lib/utils'
 
 interface WorkspacePageProps {
@@ -356,6 +357,11 @@ export function WorkspacePage({
     [applyRemoteDocument, loadTree, showSyncNotice],
   )
 
+  // Register pending editor save flush before an app-update reload.
+  useEffect(() => {
+    return registerBeforeReloadFlush(() => editorCtrlRef.current.flush())
+  }, [])
+
   // Live SSE sync stream per active workspace.
   useEffect(() => {
     if (!workspaceId || typeof EventSource === 'undefined') return
@@ -393,7 +399,16 @@ export function WorkspacePage({
       return false
     }
 
-    es.addEventListener('connected', () => {
+    es.addEventListener('connected', (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent).data) as {
+          version?: string
+          buildId?: string
+        }
+        reportServerVersion({ version: data.version, buildId: data.buildId })
+      } catch {
+        // ignore malformed connected payload
+      }
       if (connectedOnce) {
         void syncWorkspace({
           refreshTree: true,

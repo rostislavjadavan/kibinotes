@@ -1560,3 +1560,121 @@ func TestWorkspaceCollaborationRolesInvitesAndSharing(t *testing.T) {
 		t.Fatalf("expected shared upload to survive Alice's account deletion for Bob, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestVersionHeadersHealthAndSSEConnected(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := db.Migrate(context.Background(), conn); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	app := server.New(
+		auth.NewService(conn),
+		workspaces.NewRepository(conn),
+		documents.NewRepository(conn),
+		databases.NewRepository(conn),
+		apikeys.NewRepository(conn),
+		uploads.NewRepository(conn, uploads.NewLocalFSStore(t.TempDir())),
+		server.Options{
+			Version: "v0.9.3",
+			BuildID: "abcdef0123456789",
+		},
+	)
+	h := app.Handler()
+
+	// Health endpoint returns version/buildId JSON, no-store caching, and version headers.
+	rec := doJSON(t, h, http.MethodGet, "/api/health", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status: %d", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on health, got %q", cc)
+	}
+	if got := rec.Header().Get("X-Kibinotes-Version"); got != "v0.9.3" {
+		t.Fatalf("expected X-Kibinotes-Version=v0.9.3, got %q", got)
+	}
+	if got := rec.Header().Get("X-Kibinotes-Build"); got != "abcdef0123456789" {
+		t.Fatalf("expected X-Kibinotes-Build=abcdef0123456789, got %q", got)
+	}
+	var health struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+		BuildID string `json:"buildId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if health.Status != "ok" || health.Version != "v0.9.3" || health.BuildID != "abcdef0123456789" {
+		t.Fatalf("unexpected health payload: %+v", health)
+	}
+
+	// Error responses on /api/* also include version headers so stale clients detect updates.
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces", nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("X-Kibinotes-Version"); got != "v0.9.3" {
+		t.Fatalf("expected X-Kibinotes-Version on 401, got %q", got)
+	}
+	if got := rec.Header().Get("X-Kibinotes-Build"); got != "abcdef0123456789" {
+		t.Fatalf("expected X-Kibinotes-Build on 401, got %q", got)
+	}
+
+	// SSE connected event includes version and buildId.
+	rec = doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "veruser",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("signup: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	var seed struct {
+		DefaultWorkspaceID string `json:"defaultWorkspaceId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &seed)
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	sseReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/workspaces/"+seed.DefaultWorkspaceID+"/events", nil)
+	for _, ck := range cookies {
+		sseReq.AddCookie(ck)
+	}
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("sse connect: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	reader := bufio.NewReader(sseResp.Body)
+	var eventName, dataLine string
+	for i := 0; i < 6; i++ {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read sse line: %v", err)
+		}
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "event:") {
+			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			dataLine = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			break
+		}
+	}
+	if eventName != "connected" {
+		t.Fatalf("expected connected event, got %q", eventName)
+	}
+	var connected struct {
+		WorkspaceID string `json:"workspaceId"`
+		Version     string `json:"version"`
+		BuildID     string `json:"buildId"`
+	}
+	if err := json.Unmarshal([]byte(dataLine), &connected); err != nil {
+		t.Fatalf("decode connected event %q: %v", dataLine, err)
+	}
+	if connected.WorkspaceID != seed.DefaultWorkspaceID || connected.Version != "v0.9.3" || connected.BuildID != "abcdef0123456789" {
+		t.Fatalf("unexpected connected payload: %+v", connected)
+	}
+}

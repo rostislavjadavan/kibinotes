@@ -2,8 +2,10 @@ package server
 
 import (
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -14,8 +16,10 @@ import (
 	"kibinotes/internal/events"
 	"kibinotes/internal/mcp"
 	"kibinotes/internal/uploads"
+	"kibinotes/internal/version"
 	"kibinotes/internal/workspaces"
 	"kibinotes/skills"
+	"kibinotes/web"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -31,6 +35,8 @@ type Options struct {
 	CookieSecure   bool
 	DisableSignup  bool
 	MaxUploadBytes int64
+	Version        string
+	BuildID        string
 }
 
 type App struct {
@@ -46,6 +52,8 @@ type App struct {
 	cookieSecure   bool
 	disableSignup  bool
 	maxUploadBytes int64
+	version        string
+	buildID        string
 }
 
 func New(
@@ -85,6 +93,19 @@ func New(
 	docRepo.SetEventPublisher(hub)
 	dbRepo.SetEventPublisher(hub)
 
+	appVersion := strings.TrimSpace(opts.Version)
+	if appVersion == "" {
+		appVersion = version.Display()
+	}
+	buildID := strings.TrimSpace(opts.BuildID)
+	if buildID == "" && os.Getenv("VITE_DEV_URL") == "" {
+		var indexBytes []byte
+		if staticFS, err := fs.Sub(web.Dist, "dist"); err == nil {
+			indexBytes, _ = fs.ReadFile(staticFS, "index.html")
+		}
+		buildID = version.ComputeBuildID(appVersion, version.ShortCommit(), indexBytes)
+	}
+
 	app := &App{
 		echo:           e,
 		auth:           authSvc,
@@ -98,6 +119,8 @@ func New(
 		cookieSecure:   opts.CookieSecure,
 		disableSignup:  opts.DisableSignup,
 		maxUploadBytes: maxUploadBytes,
+		version:        appVersion,
+		buildID:        buildID,
 	}
 	app.registerAPI()
 	app.registerMCP()
@@ -123,9 +146,17 @@ func (a *App) registerAPI() {
 		return c.Blob(http.StatusOK, "text/markdown; charset=utf-8", []byte(skills.KibinotesSkill))
 	})
 
-	api := a.echo.Group("/api")
+	api := a.echo.Group("/api", a.attachVersionHeaders)
 	api.GET("/health", func(c echo.Context) error {
-		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+		c.Response().Header().Set("Cache-Control", "no-store")
+		payload := map[string]string{
+			"status":  "ok",
+			"version": a.version,
+		}
+		if a.buildID != "" {
+			payload["buildId"] = a.buildID
+		}
+		return c.JSON(http.StatusOK, payload)
 	})
 
 	api.GET("/auth/config", a.handleAuthConfig)
@@ -200,6 +231,18 @@ func (a *App) registerAPI() {
 	ws.POST("/databases/:databaseId/rows", a.handleCreateDatabaseRow, a.requireWrite)
 	ws.PATCH("/databases/:databaseId/rows/:rowId", a.handleUpdateDatabaseRow, a.requireWrite)
 	ws.DELETE("/databases/:databaseId/rows/:rowId", a.handleDeleteDatabaseRow, a.requireWrite)
+}
+
+func (a *App) attachVersionHeaders(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		if a.version != "" {
+			c.Response().Header().Set("X-Kibinotes-Version", a.version)
+		}
+		if a.buildID != "" {
+			c.Response().Header().Set("X-Kibinotes-Build", a.buildID)
+		}
+		return next(c)
+	}
 }
 
 func (a *App) requireAuth(next echo.HandlerFunc) echo.HandlerFunc {

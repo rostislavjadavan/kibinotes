@@ -44,9 +44,14 @@ func (a *App) handleWorkspaceEvents(c echo.Context) error {
 	res.Header().Set("X-Accel-Buffering", "no")
 	res.WriteHeader(http.StatusOK)
 
-	connectedPayload, _ := json.Marshal(map[string]string{
+	connectedMap := map[string]string{
 		"workspaceId": workspaceID,
-	})
+		"version":     a.version,
+	}
+	if a.buildID != "" {
+		connectedMap["buildId"] = a.buildID
+	}
+	connectedPayload, _ := json.Marshal(connectedMap)
 	if _, err := fmt.Fprintf(res, "event: connected\ndata: %s\n\n", connectedPayload); err != nil {
 		return nil
 	}

@@ -1,11 +1,14 @@
 APP ?= kibinotes
 GO := mise exec -- go
 NPM := mise exec -- npm
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || true)
+LDFLAGS := -X kibinotes/internal/version.Version=$(VERSION) -X kibinotes/internal/version.Commit=$(COMMIT)
 
 .PHONY: build frontend clean dev dev-frontend dev-backend test check air
 
 build: frontend
-	$(GO) build -o $(APP) ./cmd/kibinotes
+	$(GO) build -ldflags "$(LDFLAGS)" -o $(APP) ./cmd/kibinotes
 
 frontend: web/node_modules
 	cd web && $(NPM) run build

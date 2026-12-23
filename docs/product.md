@@ -99,10 +99,12 @@
     - **Appearance:** Segmented **Light / Dark / System** theme preference stored per browser in `localStorage` (`kibinotes:theme`), tracking OS `prefers-color-scheme` changes live and synced to BlockNote.
     - **Password:** Update account password (requires current password + confirmed new password of 8–72 characters); revokes all other browser sessions and rotates the current session cookie.
     - **Session:** Log out (flushes pending editor saves first).
+    - **Version:** Displays the running kibinotes version tag (e.g. `v0.9.2` or `dev`) and offers an inline **Reload** action whenever a newer server build is available.
   - **API & MCP:**
     - **Endpoints & MCP client config:** Copyable Streamable HTTP MCP URL (`/mcp`), REST API base URL (`/api`), Block JSON Schema URL (`/api/schema/blocks`), Agent Skill URL (`/skill.md`), and a ready-to-paste MCP client JSON snippet.
     - **Scoped access keys:** Create and revoke `kbn_...` Bearer keys scoped by service (**Both**, **API**, or **MCP**), permission (**Read-only** or **Read & write**), and workspaces (**All workspaces including future** or **Selected workspaces**). Secrets are revealed once at creation time and stored only as SHA-256 hashes.
   - **Danger zone:** Delete everything (requires typing username to confirm).
+- **Live version update prompt:** Production builds embed the git version tag (`-ldflags`) and a deterministic build fingerprint (`version + commit + index.html`) exposed via `<meta>` tags, `X-Kibinotes-Version` / `X-Kibinotes-Build` API headers, `GET /api/health`, and SSE `connected` events. When a newer server build is deployed (or a dynamic chunk preload fails), open tabs surface a non-blocking bottom-right toast prompting the user to **Reload** (flushing pending editor saves first) with `no-store` HTML caching so reload always loads the new bundle.
 - **Routes:**
   - `/` — Redirects authenticated users to their last visited workspace/document (`kibinotes:lastLocation`) or first workspace root, and unauthenticated users to `/login`.
   - `/login`, `/signup` — Auth screens.

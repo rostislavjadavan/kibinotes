@@ -11,6 +11,7 @@ import {
   Monitor,
   Moon,
   Plus,
+  RefreshCw,
   Settings,
   Shield,
   Sun,
@@ -23,6 +24,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/password-input'
+import { reloadForUpdate, useAppVersion } from '@/lib/appVersion'
 import { cn } from '@/lib/utils'
 
 interface UserSettingsDialogProps {
@@ -68,6 +70,7 @@ export function UserSettingsDialog({
   onDeleteAccount,
 }: UserSettingsDialogProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('general')
+  const { currentVersion, latestVersion, updateAvailable } = useAppVersion()
 
   // General tab state
   const [changingPassword, setChangingPassword] = useState(false)
@@ -592,9 +595,41 @@ export function UserSettingsDialog({
               disabled={submitting}
               onClick={() => void handleLogout()}
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="size-3.5 shrink-0" />
               Log out
             </Button>
+          </section>
+
+          {/* Version */}
+          <section className="flex items-center justify-between gap-4 border-t pt-5">
+            <div>
+              <h3 className="text-sm font-medium">Version</h3>
+              <p className="text-xs text-muted-foreground">
+                {updateAvailable
+                  ? latestVersion && latestVersion !== currentVersion
+                    ? `Update available (${latestVersion}). Reload to apply.`
+                    : 'A new version is available. Reload to apply.'
+                  : 'Current kibinotes version running in this browser.'}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span
+                data-testid="app-version"
+                className="rounded-md border border-border/80 bg-muted/40 px-2.5 py-1 font-mono text-xs tabular-nums text-foreground"
+              >
+                {currentVersion ?? 'dev'}
+              </span>
+              {updateAvailable && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void reloadForUpdate()}
+                >
+                  <RefreshCw className="size-3.5 shrink-0" />
+                  Reload
+                </Button>
+              )}
+            </div>
           </section>
 
           {error && <p className="text-sm text-destructive">{error}</p>}

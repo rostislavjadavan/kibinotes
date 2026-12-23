@@ -41,7 +41,8 @@ jobs:
           GOOS: linux
           GOARCH: amd64
         run: |
-          go build -trimpath -ldflags "-s -w" -o kibinotes-linux-amd64 ./cmd/kibinotes
+          COMMIT="${GITHUB_SHA::7}"
+          go build -trimpath -ldflags "-s -w -X kibinotes/internal/version.Version=${GITHUB_REF_NAME} -X kibinotes/internal/version.Commit=${COMMIT}" -o kibinotes-linux-amd64 ./cmd/kibinotes
           sha256sum kibinotes-linux-amd64 > kibinotes-linux-amd64.sha256
 
       - name: Publish release
