@@ -12,6 +12,7 @@ import (
 
 	"kibinotes/internal/blocks"
 	"kibinotes/internal/events"
+	"kibinotes/internal/uploads"
 
 	"github.com/google/uuid"
 )
@@ -278,6 +279,12 @@ func (r *Repository) CreateWithInput(ctx context.Context, ownerID, workspaceID s
 	if err := verifyWorkspaceOwner(ctx, tx, ownerID, workspaceID); err != nil {
 		return Document{}, err
 	}
+	if err := uploads.ValidateWorkspaceIconReference(ctx, tx, workspaceID, icon); err != nil {
+		if errors.Is(err, uploads.ErrNotFound) || errors.Is(err, uploads.ErrInvalidImage) {
+			return Document{}, ErrInvalidInput
+		}
+		return Document{}, err
+	}
 
 	var parentExists int
 	if err := tx.QueryRowContext(
@@ -375,6 +382,12 @@ func (r *Repository) Update(ctx context.Context, ownerID, workspaceID, docID str
 		trimmed := strings.TrimSpace(*input.Icon)
 		if !isValidIconName(trimmed) {
 			return Document{}, ErrInvalidInput
+		}
+		if err := uploads.ValidateWorkspaceIconReference(ctx, tx, workspaceID, trimmed); err != nil {
+			if errors.Is(err, uploads.ErrNotFound) || errors.Is(err, uploads.ErrInvalidImage) {
+				return Document{}, ErrInvalidInput
+			}
+			return Document{}, err
 		}
 		icon = trimmed
 	}

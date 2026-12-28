@@ -205,7 +205,7 @@ export function TrashModal({
                     className="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-accent/40"
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                      <DocumentIcon icon={item.icon} className="h-4 w-4" />
+                      <DocumentIcon icon={item.icon} className="size-4" />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium">
                           {item.title || 'Untitled'}

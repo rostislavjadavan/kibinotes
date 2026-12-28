@@ -52,6 +52,7 @@ interface WorkspaceAvatarProps {
   name: string
   icon?: string
   color?: string
+  uploadIconUrl?: string
   size?: 'sm' | 'md' | 'lg'
   className?: string
 }
@@ -60,6 +61,7 @@ export function WorkspaceAvatar({
   name,
   icon,
   color = '',
+  uploadIconUrl,
   size = 'md',
   className,
 }: WorkspaceAvatarProps) {
@@ -69,13 +71,17 @@ export function WorkspaceAvatar({
     lg: 'size-12 rounded-xl text-xl',
   }[size]
 
+  const isUploadedIcon = Boolean(icon?.startsWith('upload:'))
+
   const iconSizeClasses =
     color === 'none'
-      ? {
-          sm: 'size-4',
-          md: 'size-5',
-          lg: 'size-9',
-        }[size]
+      ? isUploadedIcon
+        ? 'size-full rounded-[inherit]'
+        : {
+            sm: 'size-4',
+            md: 'size-5',
+            lg: 'size-9',
+          }[size]
       : {
           sm: 'size-3.5',
           md: 'size-4',
@@ -92,6 +98,7 @@ export function WorkspaceAvatar({
       <span
         className={cn(
           'flex shrink-0 items-center justify-center',
+          isUploadedIcon && color === 'none' && 'overflow-hidden',
           sizeClasses,
           badgeColor,
           className,
@@ -100,6 +107,7 @@ export function WorkspaceAvatar({
         <DocumentIcon
           icon={icon}
           inheritDefaultColor={color !== 'none'}
+          uploadUrlOverride={uploadIconUrl}
           className={iconSizeClasses}
         />
       </span>
@@ -256,6 +264,17 @@ export function WorkspaceSwitcher({
       setError(err instanceof Error ? err.message : 'Failed to create workspace')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleSelectWorkspaceIcon = (next: string) => {
+    setEditIcon(next)
+    if (!next) {
+      if (editColor === 'none') setEditColor('')
+      return
+    }
+    if (next.startsWith('upload:') && editColor === '') {
+      setEditColor('none')
     }
   }
 
@@ -600,7 +619,11 @@ export function WorkspaceSwitcher({
                     Icon &amp; badge
                   </label>
                   <div className="flex items-center gap-3">
-                    <IconPicker value={editIcon} onSelect={(next) => setEditIcon(next)}>
+                    <IconPicker
+                      workspaceId={activeWorkspace?.id}
+                      value={editIcon}
+                      onSelect={handleSelectWorkspaceIcon}
+                    >
                       <button
                         type="button"
                         title="Choose workspace icon"
@@ -617,7 +640,11 @@ export function WorkspaceSwitcher({
                     </IconPicker>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <IconPicker value={editIcon} onSelect={(next) => setEditIcon(next)}>
+                      <IconPicker
+                        workspaceId={activeWorkspace?.id}
+                        value={editIcon}
+                        onSelect={handleSelectWorkspaceIcon}
+                      >
                         <Button type="button" variant="outline" size="sm">
                           <SmilePlus className="size-3.5" />
                           {editIcon ? 'Change icon' : 'Choose icon'}

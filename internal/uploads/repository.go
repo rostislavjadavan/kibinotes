@@ -14,16 +14,28 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	KindMedia = "media"
+	KindIcon  = "icon"
+
+	MaxIconUploadBytes int64 = 5 * 1024 * 1024
+	MaxIconDimension   int   = 512
+)
+
 var (
-	ErrNotFound     = errors.New("upload not found")
-	ErrEmptyFile    = errors.New("uploaded file is empty")
-	ErrFileTooLarge = errors.New("uploaded file exceeds maximum size")
+	ErrNotFound              = errors.New("upload not found")
+	ErrEmptyFile             = errors.New("uploaded file is empty")
+	ErrFileTooLarge          = errors.New("uploaded file exceeds maximum size")
+	ErrInvalidKind           = errors.New("upload kind must be 'media' or 'icon'")
+	ErrInvalidImage          = errors.New("uploaded icon must be a PNG, JPEG, WebP, GIF, or AVIF image")
+	ErrIconDimensionsTooLarge = errors.New("uploaded icon dimensions must not exceed 512x512 pixels")
 )
 
 type Upload struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspaceId"`
 	OwnerID     string `json:"-"`
+	Kind        string `json:"kind"`
 	Filename    string `json:"filename"`
 	MimeType    string `json:"mimeType"`
 	SizeBytes   int64  `json:"sizeBytes"`
@@ -31,6 +43,10 @@ type Upload struct {
 	URL         string `json:"url"`
 	Inline      bool   `json:"inline"`
 	CreatedAt   string `json:"createdAt"`
+}
+
+func IsValidKind(kind string) bool {
+	return kind == KindMedia || kind == KindIcon
 }
 
 type Repository struct {
@@ -47,15 +63,38 @@ func (r *Repository) Store() Store {
 }
 
 // Create reads up to maxBytes from src, sniffs MIME type from magic bytes, writes the file
-// into <workspaceId>/<uuid><ext>, and records metadata in SQLite.
+// into <workspaceId>/<uuid><ext>, and records metadata in SQLite as a media upload.
 func (r *Repository) Create(
 	ctx context.Context,
 	ownerID, workspaceID, rawFilename string,
 	src io.Reader,
 	maxBytes int64,
 ) (Upload, error) {
+	return r.CreateWithKind(ctx, ownerID, workspaceID, KindMedia, rawFilename, src, maxBytes)
+}
+
+// CreateWithKind stores an upload tagged as either 'media' or 'icon'.
+// Icon uploads are restricted to inline-safe raster images (PNG, JPEG, WebP, GIF, AVIF)
+// and capped at MaxIconUploadBytes (or maxBytes if smaller).
+func (r *Repository) CreateWithKind(
+	ctx context.Context,
+	ownerID, workspaceID, kind, rawFilename string,
+	src io.Reader,
+	maxBytes int64,
+) (Upload, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind == "" {
+		kind = KindMedia
+	}
+	if !IsValidKind(kind) {
+		return Upload{}, ErrInvalidKind
+	}
+
 	if maxBytes <= 0 {
 		maxBytes = 25 * 1024 * 1024
+	}
+	if kind == KindIcon && maxBytes > MaxIconUploadBytes {
+		maxBytes = MaxIconUploadBytes
 	}
 
 	var exists int
@@ -84,6 +123,9 @@ func (r *Repository) Create(
 	}
 	header := headBuf[:n]
 	mimeType := DetectMIME(header, filename)
+	if kind == KindIcon && !IsInlineSafeImage(mimeType) {
+		return Upload{}, ErrInvalidImage
+	}
 
 	uploadID := uuid.NewString()
 	storageKey := workspaceID + "/" + uploadID + ext
@@ -101,11 +143,22 @@ func (r *Repository) Create(
 		return Upload{}, ErrFileTooLarge
 	}
 
+	if kind == KindIcon {
+		if f, _, openErr := r.store.Open(ctx, storageKey); openErr == nil {
+			w, h, ok := DetectImageDimensions(f, mimeType)
+			_ = f.Close()
+			if ok && (w > MaxIconDimension || h > MaxIconDimension) {
+				_ = r.store.Delete(ctx, storageKey)
+				return Upload{}, ErrIconDimensionsTooLarge
+			}
+		}
+	}
+
 	if _, err := r.db.ExecContext(
 		ctx,
-		`INSERT INTO uploads (id, workspace_id, owner_id, filename, mime_type, size_bytes, storage_key)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		uploadID, workspaceID, ownerID, filename, mimeType, written, storageKey,
+		`INSERT INTO uploads (id, workspace_id, owner_id, kind, filename, mime_type, size_bytes, storage_key)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		uploadID, workspaceID, ownerID, kind, filename, mimeType, written, storageKey,
 	); err != nil {
 		_ = r.store.Delete(ctx, storageKey)
 		return Upload{}, fmt.Errorf("insert upload record: %w", err)
@@ -114,12 +167,12 @@ func (r *Repository) Create(
 	var rec Upload
 	if err := r.db.QueryRowContext(
 		ctx,
-		`SELECT id, workspace_id, owner_id, filename, mime_type, size_bytes, storage_key, created_at
+		`SELECT id, workspace_id, owner_id, kind, filename, mime_type, size_bytes, storage_key, created_at
 		 FROM uploads
 		 WHERE id = ?`,
 		uploadID,
 	).Scan(
-		&rec.ID, &rec.WorkspaceID, &rec.OwnerID, &rec.Filename,
+		&rec.ID, &rec.WorkspaceID, &rec.OwnerID, &rec.Kind, &rec.Filename,
 		&rec.MimeType, &rec.SizeBytes, &rec.StorageKey, &rec.CreatedAt,
 	); err != nil {
 		return Upload{}, fmt.Errorf("load upload record: %w", err)
@@ -134,13 +187,13 @@ func (r *Repository) GetByIDForOwner(ctx context.Context, userID, uploadID strin
 	var rec Upload
 	err := r.db.QueryRowContext(
 		ctx,
-		`SELECT u.id, u.workspace_id, u.owner_id, u.filename, u.mime_type, u.size_bytes, u.storage_key, u.created_at
+		`SELECT u.id, u.workspace_id, u.owner_id, u.kind, u.filename, u.mime_type, u.size_bytes, u.storage_key, u.created_at
 		 FROM uploads u
 		 JOIN workspace_members wm ON wm.workspace_id = u.workspace_id
 		 WHERE u.id = ? AND wm.user_id = ?`,
 		uploadID, userID,
 	).Scan(
-		&rec.ID, &rec.WorkspaceID, &rec.OwnerID, &rec.Filename,
+		&rec.ID, &rec.WorkspaceID, &rec.OwnerID, &rec.Kind, &rec.Filename,
 		&rec.MimeType, &rec.SizeBytes, &rec.StorageKey, &rec.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -152,6 +205,134 @@ func (r *Repository) GetByIDForOwner(ctx context.Context, userID, uploadID strin
 	rec.URL = "/api/uploads/" + rec.ID
 	rec.Inline = IsInlineSafe(rec.MimeType)
 	return rec, nil
+}
+
+// ListByKind lists workspace uploads (optionally filtered by kind) newest-first for a workspace member.
+func (r *Repository) ListByKind(ctx context.Context, userID, workspaceID, kind string, limit int) ([]Upload, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	if kind != "" && !IsValidKind(kind) {
+		return nil, ErrInvalidKind
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+
+	var exists int
+	if err := r.db.QueryRowContext(
+		ctx,
+		`SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
+		workspaceID, userID,
+	).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("verify workspace membership: %w", err)
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if kind != "" {
+		rows, err = r.db.QueryContext(
+			ctx,
+			`SELECT id, workspace_id, owner_id, kind, filename, mime_type, size_bytes, storage_key, created_at
+			 FROM uploads
+			 WHERE workspace_id = ? AND kind = ?
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT ?`,
+			workspaceID, kind, limit,
+		)
+	} else {
+		rows, err = r.db.QueryContext(
+			ctx,
+			`SELECT id, workspace_id, owner_id, kind, filename, mime_type, size_bytes, storage_key, created_at
+			 FROM uploads
+			 WHERE workspace_id = ?
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT ?`,
+			workspaceID, limit,
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list uploads: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]Upload, 0)
+	for rows.Next() {
+		var rec Upload
+		if err := rows.Scan(
+			&rec.ID, &rec.WorkspaceID, &rec.OwnerID, &rec.Kind, &rec.Filename,
+			&rec.MimeType, &rec.SizeBytes, &rec.StorageKey, &rec.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan upload: %w", err)
+		}
+		rec.URL = "/api/uploads/" + rec.ID
+		rec.Inline = IsInlineSafe(rec.MimeType)
+		items = append(items, rec)
+	}
+	return items, rows.Err()
+}
+
+// GetForInviteIcon returns an upload record scoped strictly to workspaceID if it is an
+// inline-safe raster image. Used exclusively to serve the workspace icon on valid invite previews.
+func (r *Repository) GetForInviteIcon(ctx context.Context, workspaceID, uploadID string) (Upload, error) {
+	var rec Upload
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT id, workspace_id, owner_id, kind, filename, mime_type, size_bytes, storage_key, created_at
+		 FROM uploads
+		 WHERE id = ? AND workspace_id = ?`,
+		uploadID, workspaceID,
+	).Scan(
+		&rec.ID, &rec.WorkspaceID, &rec.OwnerID, &rec.Kind, &rec.Filename,
+		&rec.MimeType, &rec.SizeBytes, &rec.StorageKey, &rec.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Upload{}, ErrNotFound
+	}
+	if err != nil {
+		return Upload{}, fmt.Errorf("get invite icon upload: %w", err)
+	}
+	if !IsInlineSafeImage(rec.MimeType) {
+		return Upload{}, ErrNotFound
+	}
+	rec.URL = "/api/uploads/" + rec.ID
+	rec.Inline = true
+	return rec, nil
+}
+
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// ValidateWorkspaceIconReference verifies that if icon is an "upload:<id>" reference,
+// the upload exists in workspaceID and is an inline-safe raster image.
+func ValidateWorkspaceIconReference(ctx context.Context, q queryRower, workspaceID, icon string) error {
+	if !strings.HasPrefix(icon, "upload:") {
+		return nil
+	}
+	uploadID := strings.TrimPrefix(icon, "upload:")
+	if uploadID == "" || strings.Contains(uploadID, ":") {
+		return ErrInvalidImage
+	}
+	var mimeType string
+	err := q.QueryRowContext(
+		ctx,
+		`SELECT mime_type FROM uploads WHERE id = ? AND workspace_id = ?`,
+		uploadID, workspaceID,
+	).Scan(&mimeType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("verify icon upload: %w", err)
+	}
+	if !IsInlineSafeImage(mimeType) {
+		return ErrInvalidImage
+	}
+	return nil
 }
 
 // Open opens the binary file for an already-authorized Upload record.
@@ -226,6 +407,7 @@ func (r *Repository) PurgeOrphans(ctx context.Context, gracePeriod time.Duration
 	purged := 0
 	for _, cand := range candidates {
 		pattern := "%/api/uploads/" + cand.id + "%"
+		iconRef := "upload:" + cand.id
 		var referenced int
 		err := r.db.QueryRowContext(
 			ctx,
@@ -233,8 +415,18 @@ func (r *Repository) PurgeOrphans(ctx context.Context, gracePeriod time.Duration
 				SELECT 1 FROM documents WHERE workspace_id = ? AND content_json LIKE ?
 				UNION ALL
 				SELECT 1 FROM document_revisions WHERE workspace_id = ? AND content_json LIKE ?
+				UNION ALL
+				SELECT 1 FROM workspaces WHERE id = ? AND icon = ?
+				UNION ALL
+				SELECT 1 FROM documents WHERE workspace_id = ? AND icon = ?
+				UNION ALL
+				SELECT 1 FROM document_revisions WHERE workspace_id = ? AND icon = ?
 			) LIMIT 1`,
-			cand.workspaceID, pattern, cand.workspaceID, pattern,
+			cand.workspaceID, pattern,
+			cand.workspaceID, pattern,
+			cand.workspaceID, iconRef,
+			cand.workspaceID, iconRef,
+			cand.workspaceID, iconRef,
 		).Scan(&referenced)
 		if err == nil {
 			continue

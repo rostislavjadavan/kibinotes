@@ -6,8 +6,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"kibinotes/internal/uploads"
+	"kibinotes/internal/workspaces"
 
 	"github.com/labstack/echo/v4"
 )
@@ -15,6 +17,19 @@ import (
 func (a *App) handleUploadFile(c echo.Context) error {
 	if a.uploads == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "file uploads are not configured")
+	}
+
+	kind := strings.ToLower(strings.TrimSpace(c.QueryParam("kind")))
+	if kind == "" {
+		kind = uploads.KindMedia
+	}
+	if !uploads.IsValidKind(kind) {
+		return echo.NewHTTPError(http.StatusBadRequest, uploads.ErrInvalidKind.Error())
+	}
+
+	maxBytes := a.maxUploadBytes
+	if kind == uploads.KindIcon && maxBytes > uploads.MaxIconUploadBytes {
+		maxBytes = uploads.MaxIconUploadBytes
 	}
 
 	mr, err := c.Request().MultipartReader()
@@ -38,23 +53,27 @@ func (a *App) handleUploadFile(c echo.Context) error {
 			continue
 		}
 
-		rec, uploadErr := a.uploads.Create(
+		rec, uploadErr := a.uploads.CreateWithKind(
 			c.Request().Context(),
 			user.ID,
 			workspaceID,
+			kind,
 			part.FileName(),
 			part,
-			a.maxUploadBytes,
+			maxBytes,
 		)
 		_ = part.Close()
 		if uploadErr != nil {
 			switch {
 			case errors.Is(uploadErr, uploads.ErrNotFound):
 				return echo.NewHTTPError(http.StatusNotFound, "workspace not found")
-			case errors.Is(uploadErr, uploads.ErrEmptyFile):
+			case errors.Is(uploadErr, uploads.ErrEmptyFile),
+				errors.Is(uploadErr, uploads.ErrInvalidKind),
+				errors.Is(uploadErr, uploads.ErrInvalidImage),
+				errors.Is(uploadErr, uploads.ErrIconDimensionsTooLarge):
 				return echo.NewHTTPError(http.StatusBadRequest, uploadErr.Error())
 			case errors.Is(uploadErr, uploads.ErrFileTooLarge):
-				return echo.NewHTTPError(http.StatusRequestEntityTooLarge, a.maxUploadTooLargeMessage())
+				return echo.NewHTTPError(http.StatusRequestEntityTooLarge, uploadTooLargeMessage(maxBytes))
 			default:
 				return uploadErr
 			}
@@ -63,6 +82,30 @@ func (a *App) handleUploadFile(c echo.Context) error {
 	}
 
 	return echo.NewHTTPError(http.StatusBadRequest, "missing 'file' form field")
+}
+
+func (a *App) handleListUploads(c echo.Context) error {
+	if a.uploads == nil {
+		return c.JSON(http.StatusOK, map[string]any{"uploads": []uploads.Upload{}})
+	}
+
+	kind := strings.ToLower(strings.TrimSpace(c.QueryParam("kind")))
+	if kind != "" && !uploads.IsValidKind(kind) {
+		return echo.NewHTTPError(http.StatusBadRequest, uploads.ErrInvalidKind.Error())
+	}
+
+	user := currentUser(c)
+	items, err := a.uploads.ListByKind(c.Request().Context(), user.ID, c.Param("workspaceId"), kind, 100)
+	if err != nil {
+		if errors.Is(err, uploads.ErrNotFound) {
+			return echo.NewHTTPError(http.StatusNotFound, "workspace not found")
+		}
+		if errors.Is(err, uploads.ErrInvalidKind) {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		return err
+	}
+	return c.JSON(http.StatusOK, map[string]any{"uploads": items})
 }
 
 func (a *App) handleServeUpload(c echo.Context) error {
@@ -113,10 +156,58 @@ func (a *App) handleServeUpload(c echo.Context) error {
 	return nil
 }
 
-func (a *App) maxUploadTooLargeMessage() string {
-	mb := a.maxUploadBytes / (1024 * 1024)
+// handleServeInviteIcon serves a workspace's custom uploaded icon for a valid, active invite token
+// without granting access to any other upload in the workspace.
+func (a *App) handleServeInviteIcon(c echo.Context) error {
+	if a.uploads == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "icon not found")
+	}
+
+	preview, err := a.workspaces.PreviewInvite(c.Request().Context(), c.Param("token"), "")
+	if err != nil {
+		if errors.Is(err, workspaces.ErrInviteNotFound) {
+			return echo.NewHTTPError(http.StatusNotFound, "invite not found or expired")
+		}
+		return err
+	}
+	if !strings.HasPrefix(preview.WorkspaceIcon, "upload:") {
+		return echo.NewHTTPError(http.StatusNotFound, "workspace has no uploaded icon")
+	}
+	uploadID := strings.TrimPrefix(preview.WorkspaceIcon, "upload:")
+	if uploadID == "" || strings.Contains(uploadID, ":") {
+		return echo.NewHTTPError(http.StatusNotFound, "icon not found")
+	}
+
+	rec, err := a.uploads.GetForInviteIcon(c.Request().Context(), preview.WorkspaceID, uploadID)
+	if err != nil {
+		if errors.Is(err, uploads.ErrNotFound) {
+			return echo.NewHTTPError(http.StatusNotFound, "icon not found")
+		}
+		return err
+	}
+
+	f, modTime, err := a.uploads.Open(c.Request().Context(), rec)
+	if err != nil {
+		if errors.Is(err, uploads.ErrFileNotFound) {
+			return echo.NewHTTPError(http.StatusNotFound, "icon not found")
+		}
+		return err
+	}
+	defer f.Close()
+
+	headers := c.Response().Header()
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Cache-Control", "private, max-age=300")
+	headers.Set("Content-Type", rec.MimeType)
+	headers.Set("Content-Disposition", uploads.ContentDisposition("inline", rec.Filename))
+	http.ServeContent(c.Response(), c.Request(), "", modTime, f)
+	return nil
+}
+
+func uploadTooLargeMessage(maxBytes int64) string {
+	mb := maxBytes / (1024 * 1024)
 	if mb < 1 {
-		return fmt.Sprintf("file exceeds maximum size of %d bytes", a.maxUploadBytes)
+		return fmt.Sprintf("file exceeds maximum size of %d bytes", maxBytes)
 	}
 	return fmt.Sprintf("file exceeds maximum size of %d MB", mb)
 }

@@ -166,6 +166,7 @@ func (a *App) registerAPI() {
 
 	// Shareable workspace invite preview and invite-based signup (allowed even when ALLOW_SIGNUP=false).
 	api.GET("/invites/:token", a.handlePreviewInvite)
+	api.GET("/invites/:token/icon", a.handleServeInviteIcon)
 	api.POST("/invites/:token/signup", a.handleSignupWithInvite)
 
 	authed := api.Group("", a.requireAuth, attachClientID)
@@ -196,6 +197,7 @@ func (a *App) registerAPI() {
 	ws.GET("/invites", a.handleListWorkspaceInvites, a.requireSession)
 	ws.POST("/invites", a.handleCreateWorkspaceInvite, a.requireSession)
 	ws.DELETE("/invites/:inviteId", a.handleRevokeWorkspaceInvite, a.requireSession)
+	ws.GET("/uploads", a.handleListUploads)
 	ws.POST("/uploads", a.handleUploadFile, a.requireWrite, uploadBodyLimit)
 
 	ws.GET("/documents", a.handleListDocuments)

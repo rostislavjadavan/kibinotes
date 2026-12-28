@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -1676,5 +1678,198 @@ func TestVersionHeadersHealthAndSSEConnected(t *testing.T) {
 	}
 	if connected.WorkspaceID != seed.DefaultWorkspaceID || connected.Version != "v0.9.3" || connected.BuildID != "abcdef0123456789" {
 		t.Fatalf("unexpected connected payload: %+v", connected)
+	}
+}
+
+func TestCustomUploadedIconsForPagesWorkspacesAndInvites(t *testing.T) {
+	h := newTestServer(t)
+
+	// Alice signs up and creates a second workspace to test cross-workspace isolation.
+	rec := doJSON(t, h, http.MethodPost, "/api/auth/signup", map[string]string{
+		"username": "alice_icons", "password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("signup alice: %d %s", rec.Code, rec.Body.String())
+	}
+	aliceCookies := rec.Result().Cookies()
+	var aliceSeed struct {
+		DefaultWorkspaceID string `json:"defaultWorkspaceId"`
+		DefaultDocumentID  string `json:"defaultDocumentId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceSeed)
+	ws1 := aliceSeed.DefaultWorkspaceID
+	rootDoc1 := aliceSeed.DefaultDocumentID
+
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces", map[string]string{"name": "Other WS"}, aliceCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create ws2: %d %s", rec.Code, rec.Body.String())
+	}
+	var ws2 workspaces.Workspace
+	_ = json.Unmarshal(rec.Body.Bytes(), &ws2)
+
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R'}
+	pdfBytes := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+
+	// 1. Icon upload rejects non-images (PDF and SVG) and images exceeding 512x512.
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws1+"/uploads?kind=icon", "spec.pdf", pdfBytes, aliceCookies, "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for pdf icon upload, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws1+"/uploads?kind=icon", "evil.svg", svgBytes, aliceCookies, "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for svg icon upload, got %d %s", rec.Code, rec.Body.String())
+	}
+	var oversizePNGBuf bytes.Buffer
+	if err := png.Encode(&oversizePNGBuf, image.NewRGBA(image.Rect(0, 0, 513, 512))); err != nil {
+		t.Fatalf("encode oversize png: %v", err)
+	}
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws1+"/uploads?kind=icon", "too-large.png", oversizePNGBuf.Bytes(), aliceCookies, "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 513x512 icon upload, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Upload a media PDF in ws1, an icon PNG in ws1, and an icon PNG in ws2.
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws1+"/uploads", "spec.pdf", pdfBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload media pdf: %d %s", rec.Code, rec.Body.String())
+	}
+	var mediaPDF uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &mediaPDF)
+
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws1+"/uploads?kind=icon", "logo.png", pngBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload icon png in ws1: %d %s", rec.Code, rec.Body.String())
+	}
+	var icon1 uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &icon1)
+	if icon1.Kind != uploads.KindIcon {
+		t.Fatalf("expected kind=icon, got %q", icon1.Kind)
+	}
+
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws2.ID+"/uploads?kind=icon", "other.png", pngBytes, aliceCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload icon png in ws2: %d %s", rec.Code, rec.Body.String())
+	}
+	var icon2 uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &icon2)
+
+	// 3. Listing ?kind=icon returns only icon1 (excludes mediaPDF and ws2's icon2).
+	rec = doJSON(t, h, http.MethodGet, "/api/workspaces/"+ws1+"/uploads?kind=icon", nil, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list ws1 icons: %d %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Uploads []uploads.Upload `json:"uploads"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Uploads) != 1 || listResp.Uploads[0].ID != icon1.ID {
+		t.Fatalf("expected only icon1 in ws1 icon list, got %+v", listResp.Uploads)
+	}
+
+	// 4. Reject non-image upload ID and cross-workspace upload ID on documents and workspaces.
+	for _, badIcon := range []string{"upload:" + mediaPDF.ID, "upload:" + icon2.ID, "upload:nonexistent"} {
+		rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+ws1+"/documents/"+rootDoc1, map[string]string{
+			"icon": badIcon,
+		}, aliceCookies)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 setting document icon %q, got %d %s", badIcon, rec.Code, rec.Body.String())
+		}
+		rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+ws1, map[string]string{
+			"icon": badIcon,
+		}, aliceCookies)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 setting workspace icon %q, got %d %s", badIcon, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 5. Set valid uploaded icon on root document and workspace.
+	iconToken := "upload:" + icon1.ID
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+ws1+"/documents/"+rootDoc1, map[string]string{
+		"icon": iconToken,
+	}, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set document icon: %d %s", rec.Code, rec.Body.String())
+	}
+	var updatedDoc documents.Document
+	_ = json.Unmarshal(rec.Body.Bytes(), &updatedDoc)
+	if updatedDoc.Icon != iconToken {
+		t.Fatalf("expected doc icon %q, got %q", iconToken, updatedDoc.Icon)
+	}
+
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+ws1, map[string]string{
+		"icon":  iconToken,
+		"color": "none",
+	}, aliceCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set workspace icon: %d %s", rec.Code, rec.Body.String())
+	}
+	var updatedWS workspaces.Workspace
+	_ = json.Unmarshal(rec.Body.Bytes(), &updatedWS)
+	if updatedWS.Icon != iconToken || updatedWS.Color != "none" {
+		t.Fatalf("expected ws icon=%q color=none, got icon=%q color=%q", iconToken, updatedWS.Icon, updatedWS.Color)
+	}
+
+	// 6. Invite preview icon endpoint serves the workspace's uploaded icon publicly ONLY for valid tokens.
+	rec = doJSON(t, h, http.MethodPost, "/api/workspaces/"+ws1+"/invites", map[string]string{"role": "editor"}, aliceCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create invite: %d %s", rec.Code, rec.Body.String())
+	}
+	var inviteResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &inviteResp)
+
+	rec = doJSON(t, h, http.MethodGet, "/api/invites/"+inviteResp.Token+"/icon", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 serving public invite workspace icon, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Type") != "image/png" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected invite icon headers: %+v", rec.Header())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Fatalf("invite icon body mismatch")
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/invites/bogus-token/icon", nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for bogus invite icon, got %d", rec.Code)
+	}
+
+	// 7. Editor joins via invite: can upload and set a page icon, but cannot change workspace icon.
+	rec = doJSON(t, h, http.MethodPost, "/api/invites/"+inviteResp.Token+"/signup", map[string]string{
+		"username": "bob_editor_icons", "password": "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("bob signup with invite: %d %s", rec.Code, rec.Body.String())
+	}
+	bobCookies := rec.Result().Cookies()
+
+	// Consumed invite no longer serves icon.
+	rec = doJSON(t, h, http.MethodGet, "/api/invites/"+inviteResp.Token+"/icon", nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for consumed invite icon, got %d", rec.Code)
+	}
+
+	// Editor can upload a page icon and apply it to a page, but gets 403 on workspace settings.
+	rec = doMultipartUpload(t, h, "/api/workspaces/"+ws1+"/uploads?kind=icon", "editor-icon.png", pngBytes, bobCookies, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected editor to upload page icon, got %d %s", rec.Code, rec.Body.String())
+	}
+	var editorIcon uploads.Upload
+	_ = json.Unmarshal(rec.Body.Bytes(), &editorIcon)
+
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+ws1+"/documents/"+rootDoc1, map[string]string{
+		"icon": "upload:" + editorIcon.ID,
+	}, bobCookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected editor to update page icon, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, h, http.MethodPatch, "/api/workspaces/"+ws1, map[string]string{
+		"icon": "upload:" + editorIcon.ID,
+	}, bobCookies)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when editor tries to update workspace icon, got %d %s", rec.Code, rec.Body.String())
 	}
 }

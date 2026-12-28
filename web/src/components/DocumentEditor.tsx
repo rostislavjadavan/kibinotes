@@ -898,7 +898,7 @@ export function DocumentEditor({
         <div className="group/header mb-6">
         {hasIcon ? (
           <div className="mb-3">
-            <IconPicker value={icon} onSelect={handleIconSelect}>
+            <IconPicker workspaceId={doc.workspaceId} value={icon} onSelect={handleIconSelect}>
               <button
                 type="button"
                 title="Change icon"
@@ -911,7 +911,7 @@ export function DocumentEditor({
           </div>
         ) : (
           <div className="mb-1.5 h-6">
-            <IconPicker value={icon} onSelect={handleIconSelect}>
+            <IconPicker workspaceId={doc.workspaceId} value={icon} onSelect={handleIconSelect}>
               <button
                 type="button"
                 aria-label="Add icon"

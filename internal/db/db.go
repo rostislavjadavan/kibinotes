@@ -267,6 +267,10 @@ CREATE TABLE workspace_invites (
 );
 CREATE INDEX idx_workspace_invites_workspace_id ON workspace_invites(workspace_id);
 `},
+	{12, "add_upload_kind", `
+ALTER TABLE uploads ADD COLUMN kind TEXT NOT NULL DEFAULT 'media' CHECK (kind IN ('media', 'icon'));
+CREATE INDEX idx_uploads_workspace_kind_created ON uploads(workspace_id, kind, created_at DESC);
+`},
 }
 
 func Migrate(ctx context.Context, conn *sql.DB) error {
