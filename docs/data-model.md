@@ -135,6 +135,7 @@ CREATE TABLE uploads (
     id           TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     owner_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL DEFAULT 'media' CHECK (kind IN ('media', 'icon')),
     filename     TEXT NOT NULL,
     mime_type    TEXT NOT NULL,
     size_bytes   INTEGER NOT NULL,
@@ -143,6 +144,7 @@ CREATE TABLE uploads (
 );
 CREATE INDEX idx_uploads_workspace_id ON uploads(workspace_id);
 CREATE INDEX idx_uploads_created_at ON uploads(created_at);
+CREATE INDEX idx_uploads_workspace_kind_created ON uploads(workspace_id, kind, created_at DESC);
 
 CREATE TABLE workspace_members (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -201,3 +203,4 @@ CREATE VIRTUAL TABLE documents_fts USING fts5(
 | `9` | `add_document_revisions` | Adds `document_revisions` table and indexes for coalesced document version history snapshots |
 | `10` | `add_uploads` | Adds `uploads` table and indexes for workspace-scoped media and file attachment metadata |
 | `11` | `add_workspace_collaboration` | Adds `workspace_members` (backfilling existing workspace owners as `admin`) and `workspace_invites` (SHA-256 hashed single-use invite links) |
+| `12` | `add_upload_kind` | Adds `uploads.kind` (`'media'` default, `'icon'` for custom page/workspace icons) and `idx_uploads_workspace_kind_created` |

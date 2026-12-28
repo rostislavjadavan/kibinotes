@@ -2,11 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import { Icon, addCollection } from '@iconify/react/offline'
 import type { IconifyJSON } from '@iconify/types'
-import { FileText, Home, Loader2, Search, X } from 'lucide-react'
+import { FileText, Home, Loader2, Search, Upload, X } from 'lucide-react'
+import { api, type UploadRecord } from '@/api/client'
+import { ICON_FILE_ACCEPT, prepareIconFileForUpload } from '@/lib/iconUpload'
 import { cn } from '@/lib/utils'
 
-export type IconCollectionId = 'emoji' | 'fluent' | 'lucide' | 'streamline' | 'logos'
-export type IconTabId = 'emoji' | 'fluent' | 'lucide' | 'tech'
+export type IconCollectionId = 'emoji' | 'fluent' | 'lucide' | 'streamline' | 'logos' | 'upload'
+export type IconTabId = 'emoji' | 'fluent' | 'lucide' | 'tech' | 'custom'
 
 export interface IconEntry {
   collection: IconCollectionId
@@ -49,6 +51,12 @@ const ICON_TABS: IconTabMeta[] = [
     collections: ['streamline', 'logos'],
     placeholder: 'Search hardware & logos (e.g. ethernet, server, motherboard, docker)…',
   },
+  {
+    id: 'custom',
+    label: 'Custom',
+    collections: [],
+    placeholder: '',
+  },
 ]
 
 const EMOJI_FONT_FAMILY =
@@ -69,7 +77,7 @@ const EMOJI_CATEGORIES = [
 
 type EmojiCategoryId = (typeof EMOJI_CATEGORIES)[number]['id']
 
-const COLLECTION_PREFIX: Record<Exclude<IconCollectionId, 'emoji'>, string> = {
+const COLLECTION_PREFIX: Record<Exclude<IconCollectionId, 'emoji' | 'upload'>, string> = {
   fluent: 'fluent-emoji-flat',
   lucide: 'lucide',
   streamline: 'streamline-ultimate-color',
@@ -218,7 +226,7 @@ async function loadEmojiEntries(): Promise<IconEntry[]> {
 }
 
 function loadCollectionModule(
-  id: Exclude<IconCollectionId, 'emoji'>,
+  id: Exclude<IconCollectionId, 'emoji' | 'upload'>,
 ): Promise<{ default: IconifyJSON }> {
   switch (id) {
     case 'fluent':
@@ -233,6 +241,7 @@ function loadCollectionModule(
 }
 
 export function ensureCollectionLoaded(id: IconCollectionId): Promise<IconEntry[]> {
+  if (id === 'upload') return Promise.resolve([])
   const existing = loadedCollections.get(id)
   if (existing) return Promise.resolve(existing)
 
@@ -333,11 +342,16 @@ export interface ParsedIcon {
   color?: SimpleColorId
 }
 
+const UPLOAD_ICON_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/
+
 export function parseDocumentIcon(raw?: string | null): ParsedIcon | null {
   if (!raw) return null
   const parts = raw.split(':')
   if (parts.length < 2) return null
   const [collection, name, color] = parts
+  if (collection === 'upload' && parts.length === 2 && name && UPLOAD_ICON_ID_RE.test(name)) {
+    return { collection: 'upload', name }
+  }
   if (collection === 'emoji' && name && codepointsToEmoji(name) !== null) {
     return { collection: 'emoji', name }
   }
@@ -357,7 +371,8 @@ export function parseDocumentIcon(raw?: string | null): ParsedIcon | null {
   return null
 }
 
-function tabForCollection(collection?: IconCollectionId): IconTabId {
+function tabForCollection(collection?: IconCollectionId, hasCustomTab = false): IconTabId {
+  if (collection === 'upload' && hasCustomTab) return 'custom'
   if (collection === 'fluent') return 'fluent'
   if (collection === 'lucide') return 'lucide'
   if (collection === 'streamline' || collection === 'logos') return 'tech'
@@ -383,6 +398,7 @@ interface DocumentIconProps {
   icon?: string | null
   isRoot?: boolean
   inheritDefaultColor?: boolean
+  uploadUrlOverride?: string
   className?: string
 }
 
@@ -390,14 +406,44 @@ export function DocumentIcon({
   icon,
   isRoot = false,
   inheritDefaultColor = false,
+  uploadUrlOverride,
   className,
 }: DocumentIconProps) {
   const parsed = parseDocumentIcon(icon)
   const collectionIds = useMemo(
-    () => (parsed && parsed.collection !== 'emoji' ? [parsed.collection] : []),
+    () =>
+      parsed && parsed.collection !== 'emoji' && parsed.collection !== 'upload'
+        ? [parsed.collection]
+        : [],
     [parsed?.collection],
   )
   const { entries } = useCollections(collectionIds)
+
+  const uploadSrc =
+    parsed?.collection === 'upload'
+      ? uploadUrlOverride || `/api/uploads/${encodeURIComponent(parsed.name)}`
+      : null
+  const [imgFailed, setImgFailed] = useState(false)
+
+  useEffect(() => {
+    setImgFailed(false)
+  }, [uploadSrc])
+
+  if (uploadSrc && !imgFailed) {
+    return (
+      <img
+        src={uploadSrc}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        onError={() => setImgFailed(true)}
+        className={cn(
+          'size-3.5 shrink-0 rounded-[20%] object-cover select-none',
+          className,
+        )}
+      />
+    )
+  }
 
   if (parsed?.collection === 'emoji') {
     const glyph = codepointsToEmoji(parsed.name)
@@ -426,7 +472,7 @@ export function DocumentIcon({
     }
   }
 
-  if (parsed && parsed.collection !== 'emoji' && entries) {
+  if (parsed && parsed.collection !== 'emoji' && parsed.collection !== 'upload' && entries) {
     const fullName = `${COLLECTION_PREFIX[parsed.collection]}:${parsed.name}`
     const colorClass =
       parsed.collection === 'lucide'
@@ -450,25 +496,44 @@ export function DocumentIcon({
 
 const PAGE_SIZE = 176
 
+const workspaceIconsCache = new Map<string, UploadRecord[]>()
+
 interface IconPickerProps {
   value?: string
+  workspaceId?: string
   onSelect: (iconValue: string) => void
   children: React.ReactNode
 }
 
-export function IconPicker({ value, onSelect, children }: IconPickerProps) {
+export function IconPicker({ value, workspaceId, onSelect, children }: IconPickerProps) {
   const parsedValue = parseDocumentIcon(value)
+  const hasCustomTab = Boolean(workspaceId)
+  const availableTabs = useMemo(
+    () => (hasCustomTab ? ICON_TABS : ICON_TABS.filter((t) => t.id !== 'custom')),
+    [hasCustomTab],
+  )
   const [open, setOpen] = useState(false)
-  const [activeTab, setActiveTab] = useState<IconTabId>(tabForCollection(parsedValue?.collection))
+  const [activeTab, setActiveTab] = useState<IconTabId>(
+    tabForCollection(parsedValue?.collection, hasCustomTab),
+  )
   const [simpleColor, setSimpleColor] = useState<SimpleColorId>(parsedValue?.color ?? 'default')
   const [emojiCategory, setEmojiCategory] = useState<EmojiCategoryId>('all')
   const [query, setQuery] = useState('')
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null)
 
+  const [customIcons, setCustomIcons] = useState<UploadRecord[]>(() =>
+    workspaceId ? (workspaceIconsCache.get(workspaceId) ?? []) : [],
+  )
+  const [loadingCustomIcons, setLoadingCustomIcons] = useState(false)
+  const [uploadingCustom, setUploadingCustom] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [dragOver, setDragOver] = useState(false)
+
   const containerRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
 
   const updatePopoverPosition = useCallback(() => {
@@ -506,9 +571,9 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
       return
     }
     updatePopoverPosition()
-  }, [open, activeTab, query, updatePopoverPosition])
+  }, [open, activeTab, query, customIcons.length, updatePopoverPosition])
 
-  const activeMeta = ICON_TABS.find((s) => s.id === activeTab) ?? ICON_TABS[0]
+  const activeMeta = availableTabs.find((s) => s.id === activeTab) ?? availableTabs[0]
   const activeCollections = useMemo(
     () => (open ? activeMeta.collections : []),
     [open, activeMeta],
@@ -516,16 +581,72 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
   const { entries, loading } = useCollections(activeCollections)
 
   useEffect(() => {
+    if (!open || !workspaceId || activeTab !== 'custom') return
+    let cancelled = false
+    const cached = workspaceIconsCache.get(workspaceId)
+    if (cached) {
+      setCustomIcons(cached)
+    } else {
+      setCustomIcons([])
+      setLoadingCustomIcons(true)
+    }
+    api.uploads
+      .listIcons(workspaceId)
+      .then((res) => {
+        if (cancelled) return
+        workspaceIconsCache.set(workspaceId, res.uploads)
+        setCustomIcons(res.uploads)
+      })
+      .catch(() => {
+        // Non-blocking: upload dropzone remains usable even if listing fails.
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCustomIcons(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, workspaceId, activeTab])
+
+  const handleUploadCustomFile = useCallback(
+    async (rawFile: File | null | undefined) => {
+      if (!rawFile || !workspaceId || uploadingCustom) return
+      setUploadingCustom(true)
+      setUploadError(null)
+      try {
+        const prepared = await prepareIconFileForUpload(rawFile)
+        const uploaded = await api.uploads.upload(workspaceId, prepared, { kind: 'icon' })
+        const existing = workspaceIconsCache.get(workspaceId) ?? []
+        const nextList = [uploaded, ...existing.filter((item) => item.id !== uploaded.id)]
+        workspaceIconsCache.set(workspaceId, nextList)
+        setCustomIcons(nextList)
+        onSelect(`upload:${uploaded.id}`)
+        setOpen(false)
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Failed to upload icon.')
+      } finally {
+        setUploadingCustom(false)
+        if (fileInputRef.current) {
+          fileInputRef.current.value = ''
+        }
+      }
+    },
+    [workspaceId, uploadingCustom, onSelect],
+  )
+
+  useEffect(() => {
     if (!open) return
     const current = parseDocumentIcon(value)
     if (current) {
-      setActiveTab(tabForCollection(current.collection))
+      setActiveTab(tabForCollection(current.collection, hasCustomTab))
       if (current.color) setSimpleColor(current.color)
     } else {
       setActiveTab('emoji')
     }
     setEmojiCategory('all')
     setQuery('')
+    setUploadError(null)
+    setDragOver(false)
     setVisibleCount(PAGE_SIZE)
     window.setTimeout(() => {
       updatePopoverPosition()
@@ -565,7 +686,27 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
       window.removeEventListener('resize', updatePopoverPosition)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [open, value, updatePopoverPosition])
+  }, [open, value, hasCustomTab, updatePopoverPosition])
+
+  useEffect(() => {
+    if (!open || activeTab !== 'custom' || !workspaceId) return
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items
+      if (!items) return
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile()
+          if (file) {
+            e.preventDefault()
+            void handleUploadCustomFile(file)
+            return
+          }
+        }
+      }
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [open, activeTab, workspaceId, handleUploadCustomFile])
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE)
@@ -628,7 +769,7 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
           {/* Tabs */}
           <div className="flex items-center justify-between border-b px-2 pt-1.5">
             <div role="tablist" className="flex items-center gap-0.5">
-              {ICON_TABS.map((tab) => {
+              {availableTabs.map((tab) => {
                 const isActive = tab.id === activeTab
                 return (
                   <button
@@ -638,7 +779,10 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
                     aria-selected={isActive}
                     onClick={() => {
                       setActiveTab(tab.id)
-                      inputRef.current?.focus()
+                      setUploadError(null)
+                      if (tab.id !== 'custom') {
+                        window.setTimeout(() => inputRef.current?.focus(), 0)
+                      }
                     }}
                     className={cn(
                       'border-b-2 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer',
@@ -666,6 +810,126 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
             )}
           </div>
 
+          {activeTab === 'custom' ? (
+            <div className="space-y-3 p-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={ICON_FILE_ACCEPT}
+                aria-label="Upload custom icon image"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) void handleUploadCustomFile(file)
+                }}
+              />
+
+              <button
+                type="button"
+                disabled={uploadingCustom}
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (!dragOver) setDragOver(true)
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setDragOver(false)
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setDragOver(false)
+                  const file = e.dataTransfer.files?.[0]
+                  if (file) void handleUploadCustomFile(file)
+                }}
+                className={cn(
+                  'flex w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-4 py-6 text-center transition-colors cursor-pointer',
+                  dragOver
+                    ? 'border-foreground/60 bg-accent/70'
+                    : 'border-border bg-muted/25 hover:border-foreground/35 hover:bg-accent/40',
+                  uploadingCustom && 'pointer-events-none opacity-70',
+                )}
+              >
+                {uploadingCustom ? (
+                  <>
+                    <Loader2 className="size-5 animate-spin text-muted-foreground" />
+                    <span className="text-[13px] font-medium text-foreground">
+                      Uploading icon…
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex size-8 items-center justify-center rounded-md border bg-background text-muted-foreground">
+                      <Upload className="size-4" />
+                    </span>
+                    <span className="text-[13px] font-medium text-foreground">
+                      Upload an image
+                    </span>
+                    <span className="text-[11.5px] text-muted-foreground">
+                      Click, drop, or paste · PNG, JPG, WebP, GIF, AVIF, SVG, ICO (max 512×512, 5 MB)
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {uploadError && (
+                <p
+                  role="alert"
+                  className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+                >
+                  {uploadError}
+                </p>
+              )}
+
+              {(loadingCustomIcons || customIcons.length > 0) && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                    Uploaded in this workspace
+                  </div>
+                  {loadingCustomIcons && customIcons.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                      <Loader2 className="size-3.5 animate-spin" />
+                      Loading uploaded icons…
+                    </div>
+                  ) : (
+                    <div className="grid max-h-40 grid-cols-9 gap-1 overflow-y-auto py-0.5">
+                      {customIcons.map((item) => {
+                        const token = `upload:${item.id}`
+                        const isSelected = value === token
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            title={item.filename}
+                            aria-label={`Use uploaded icon ${item.filename}`}
+                            onClick={() => {
+                              onSelect(token)
+                              setOpen(false)
+                            }}
+                            className={cn(
+                              'flex size-9 items-center justify-center overflow-hidden rounded-md border border-transparent bg-muted/35 p-1 transition-colors hover:bg-accent cursor-pointer',
+                              isSelected && 'border-ring bg-accent ring-1 ring-ring',
+                            )}
+                          >
+                            <img
+                              src={item.url}
+                              alt=""
+                              draggable={false}
+                              className="size-full rounded-[4px] object-cover"
+                            />
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Search input */}
           <div className="flex items-center gap-2 border-b px-3 py-2">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
@@ -784,7 +1048,7 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
                         </button>
                       )
                     }
-                    const iconId = `${COLLECTION_PREFIX[entry.collection]}:${entry.name}`
+                    const iconId = `${COLLECTION_PREFIX[entry.collection as Exclude<IconCollectionId, 'emoji' | 'upload'>]}:${entry.name}`
                     const colorClass =
                       entry.collection === 'lucide' ? COLOR_CLASS_MAP[simpleColor] : ''
                     return (
@@ -822,6 +1086,8 @@ export function IconPicker({ value, onSelect, children }: IconPickerProps) {
               </>
             )}
           </div>
+            </>
+          )}
         </div>,
           document.body,
         )}

@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"kibinotes/internal/events"
+	"kibinotes/internal/uploads"
 
 	"github.com/google/uuid"
 )
@@ -272,6 +273,12 @@ func (r *Repository) Update(ctx context.Context, userID, workspaceID string, inp
 		trimmed := strings.TrimSpace(*input.Icon)
 		if !isValidIconName(trimmed) {
 			return Workspace{}, ErrInvalidInput
+		}
+		if err := uploads.ValidateWorkspaceIconReference(ctx, tx, workspaceID, trimmed); err != nil {
+			if errors.Is(err, uploads.ErrNotFound) || errors.Is(err, uploads.ErrInvalidImage) {
+				return Workspace{}, ErrInvalidInput
+			}
+			return Workspace{}, err
 		}
 		icon = trimmed
 	}

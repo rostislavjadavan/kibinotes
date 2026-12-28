@@ -257,6 +257,7 @@ export interface CreateApiKeyResponse {
 export interface UploadRecord {
   id: string
   workspaceId: string
+  kind?: 'media' | 'icon'
   filename: string
   mimeType: string
   sizeBytes: number
@@ -665,16 +666,25 @@ export const api = {
       }),
   },
   uploads: {
-    upload: (workspaceId: string, file: File) => {
+    upload: (
+      workspaceId: string,
+      file: File,
+      options?: { kind?: 'media' | 'icon' },
+    ) => {
       const form = new FormData()
       form.append('file', file, file.name)
+      const qs = options?.kind ? `?kind=${encodeURIComponent(options.kind)}` : ''
       return request<UploadRecord>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/uploads`,
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/uploads${qs}`,
         {
           method: 'POST',
           body: form,
         },
       )
     },
+    listIcons: (workspaceId: string) =>
+      request<{ uploads: UploadRecord[] }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/uploads?kind=icon`,
+      ),
   },
 }

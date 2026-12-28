@@ -147,6 +147,11 @@ export function InvitePage({ user, onAuthenticated }: InvitePageProps) {
                   name={preview.workspaceName}
                   icon={preview.workspaceIcon}
                   color={preview.workspaceColor}
+                  uploadIconUrl={
+                    token && preview.workspaceIcon.startsWith('upload:')
+                      ? `/api/invites/${encodeURIComponent(token)}/icon?v=${encodeURIComponent(preview.workspaceIcon.slice(7))}`
+                      : undefined
+                  }
                   size="lg"
                 />
                 <div className="min-w-0 flex-1">

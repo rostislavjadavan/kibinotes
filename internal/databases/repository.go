@@ -12,6 +12,7 @@ import (
 
 	"kibinotes/internal/blocks"
 	"kibinotes/internal/events"
+	"kibinotes/internal/uploads"
 
 	"github.com/google/uuid"
 )
@@ -1062,6 +1063,12 @@ func (r *Repository) CreateRow(ctx context.Context, ownerID, workspaceID, databa
 	if err := verifyWorkspaceOwner(ctx, tx, ownerID, workspaceID); err != nil {
 		return Row{}, err
 	}
+	if err := uploads.ValidateWorkspaceIconReference(ctx, tx, workspaceID, icon); err != nil {
+		if errors.Is(err, uploads.ErrNotFound) || errors.Is(err, uploads.ErrInvalidImage) {
+			return Row{}, fmt.Errorf("%w: invalid icon", ErrInvalidInput)
+		}
+		return Row{}, err
+	}
 	d, err := verifyActiveDatabase(ctx, tx, workspaceID, databaseID)
 	if err != nil {
 		return Row{}, err
@@ -1142,6 +1149,12 @@ func (r *Repository) UpdateRow(ctx context.Context, ownerID, workspaceID, databa
 		trimmed := strings.TrimSpace(*input.Icon)
 		if !isValidIconName(trimmed) {
 			return Row{}, fmt.Errorf("%w: invalid icon", ErrInvalidInput)
+		}
+		if err := uploads.ValidateWorkspaceIconReference(ctx, tx, workspaceID, trimmed); err != nil {
+			if errors.Is(err, uploads.ErrNotFound) || errors.Is(err, uploads.ErrInvalidImage) {
+				return Row{}, fmt.Errorf("%w: invalid icon", ErrInvalidInput)
+			}
+			return Row{}, err
 		}
 		icon = trimmed
 	}

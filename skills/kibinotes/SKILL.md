@@ -90,6 +90,7 @@ Row values live in a flat `properties` map keyed by **`propertyId`** (never by p
   - Lucide vector: `lucide:<name>` or `lucide:<name>:<color>` (e.g. `lucide:server:blue`)
   - Fluent color emoji: `fluent:<name>`
   - Tech/hardware/logos: `streamline:<name>`, `logos:<name>`
+  - Custom uploaded image: `upload:<upload-uuid>` (must reference an inline-safe image uploaded to the same workspace via `POST /api/workspaces/:workspaceId/uploads?kind=icon`)
 
 ---
 

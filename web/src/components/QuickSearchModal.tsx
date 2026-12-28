@@ -181,7 +181,7 @@ export function QuickSearchModal({
                 <DocumentIcon
                   icon={item.icon}
                   isRoot={item.isRoot}
-                  className="mt-0.5 h-4 w-4"
+                  className="mt-0.5 size-4"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
